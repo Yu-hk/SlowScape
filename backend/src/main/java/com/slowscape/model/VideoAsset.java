@@ -33,11 +33,6 @@ public class VideoAsset {
         this.master = master;
         this.duration = duration;
         this.width = width;
-        this.poster = poster;
-        this.preview = preview;
-        this.master = master;
-        this.duration = duration;
-        this.width = width;
         this.height = height;
         this.resolution = resolution;
         this.loop = loop;
@@ -45,6 +40,7 @@ public class VideoAsset {
         this.references = references;
         this.created_at = createdAt;
         this.source = source;
+        this.key_elements = keyElements;
     }
 
     // getters / setters

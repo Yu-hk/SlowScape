@@ -16,9 +16,18 @@
       return items || [];
     }).catch(function () { return []; });
   }
-  // 合成显示列表：MOCK 库 + feed，去重；近期生成置前。
+  // 后端素材库缓存：后端可达时以后端库为准（否则回退 MOCK.library），feed 置前。
+  var backendLibrary = [];
+  function syncBackendLibrary() {
+    return API.library({ page: 1, limit: 100 }).then(function (items) {
+      backendLibrary = Array.isArray(items) ? items : [];
+      return backendLibrary;
+    }).catch(function () { return []; });
+  }
+  // 合成显示列表：后端库（有则用）/ MOCK 库 + feed，去重；近期生成置前。
   function unionLibraryFeed() {
-    var items = MOCK.library.slice();
+    var lib = backendLibrary.length ? backendLibrary : MOCK.library;
+    var items = lib.slice();
     MOCK.feedAssets().forEach(function (a) {
       if (!items.some(function (x) { return x.video_id === a.video_id; })) items.unshift(a);
     });
@@ -147,8 +156,8 @@
           UI.toast("一片新的风景长好了");
         }
       });
-      // 首次加载从后端 feed 拉真实生成历史，结束后用最新列表重绘 bento。
-      syncBackendFeed().then(function () { buildChips(); pager.render(); });
+      // 首次加载从后端拉真实素材库 + 生成历史，结束后用最新列表重绘 bento。
+      Promise.all([syncBackendFeed(), syncBackendLibrary()]).then(function () { buildChips(); pager.render(); });
       return function () { unsub(); clearInterval(landTimer); };
     };
 
@@ -158,6 +167,7 @@
   window.Pages = window.Pages || {};
   window.Pages.generate = function (view) {
     view.innerHTML = "";
+    var cleanups = [];
     var wrap = UI.el("div", { class: "quiet container" });
     var form = UI.el("form", { class: "form" });
     var lead = UI.el("div", { class: "lead" }, [
@@ -276,6 +286,7 @@
 
       API.createGeneration({ prompt: prompt, duration: 10, resolution: "720p", aspect_ratio: "16:9", references: refs }).then(function (acc) {
         var unsub = null, pollTimer = null, done = false;
+        cleanups.push(function () { if (unsub) unsub(); if (pollTimer) clearInterval(pollTimer); });
         function finish(asset) {
           if (done) return; done = true;
           if (unsub) unsub();
@@ -309,7 +320,10 @@
       });
     }
     syncBtn();
-    return function () {};
+    return function () {
+      cleanups.forEach(function (f) { try { f(); } catch (e) {} });
+      cleanups.length = 0;
+    };
   };
 
   // ============================================================
@@ -371,8 +385,8 @@
     // 保留与视频场景的呼应——但现在是"颜色"而非"照片"：无下载、无模糊、无色温撞车。
     // 每个资产可用 a.mood 覆盖（标签错配的视频单独指定更协调的氛围，如 v-1082）。
     // 整页氛围覆盖：设为某套 mood 键即把 watch 背景全局锁定为该色调（用于挑选整站主色快速预览）。
-    // 置 null 即恢复"按视频场景自动配色"。当前锁定 snowy_pine（v-3350 银蓝冬夜）。
-    var WATCH_MOOD_OVERRIDE = "snowy_pine";
+    // 置 null 即恢复"按视频场景自动配色"。默认 null。
+    var WATCH_MOOD_OVERRIDE = null;
     function moodKeyForAsset(a) {
       if (WATCH_MOOD_OVERRIDE) return WATCH_MOOD_OVERRIDE;
       if (a && a.mood) return a.mood;

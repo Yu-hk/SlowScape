@@ -18,7 +18,8 @@
     try { var u = localStorage.getItem(LS_USER); return u ? JSON.parse(u) : null; } catch (e) { return null; }
   })();
 
-  // 认证请求（自动带 token）
+  // 认证请求（自动带 token）。
+  // 后端不可达（fetch 失败 / 返回非 JSON）时，抛出带 offline 标记的错误，供上层回退到演示模式。
   function authReq(path, opts) {
     opts = opts || {};
     var headers = { "Content-Type": "application/json" };
@@ -27,7 +28,26 @@
       method: opts.method || "GET",
       headers: headers,
       body: opts.body ? JSON.stringify(opts.body) : undefined,
-    }).then(function (r) { return r.json(); });
+    }).then(function (r) { return r.json(); })
+      .catch(function () {
+        var e = new Error("后端不可达，已进入演示模式");
+        e.offline = true;
+        throw e;
+      });
+  }
+
+  // ---- 演示模式（后端不可达时的 mock 登录） ----
+  function createMockSession(name) {
+    var user = {
+      id: "mock-" + Date.now().toString(36),
+      username: name,
+      email: name + "@demo.local",
+      role: "user"
+    };
+    saveToken({ token: "mock-token-" + Date.now().toString(36), user: user });
+    currentUser = user;
+    updateNav();
+    return currentUser;
   }
 
   // 对外 API
@@ -38,14 +58,20 @@
 
     register: function (username, email, password) {
       return authReq("/register", { method: "POST", body: { username: username, email: email, password: password } }).then(function (d) {
-        if (d.code === 0 && d.data) { saveToken(d.data); currentUser = d.data.user; return currentUser; }
+        if (d.code === 0 && d.data) { saveToken(d.data); currentUser = d.data.user; updateNav(); return currentUser; }
         throw new Error(d.message || "注册失败");
+      }).catch(function (e) {
+        if (e && e.offline) return createMockSession((username || "访客").trim().slice(0, 16) || "访客");
+        throw e;
       });
     },
     login: function (login, password) {
       return authReq("/login", { method: "POST", body: { login: login, password: password } }).then(function (d) {
         if (d.code === 0 && d.data) { saveToken(d.data); currentUser = d.data.user; updateNav(); return currentUser; }
         throw new Error(d.message || "账号或密码错误");
+      }).catch(function (e) {
+        if (e && e.offline) return createMockSession((login || "访客").trim().slice(0, 16) || "访客");
+        throw e;
       });
     },
     logout: function () { clearToken(); currentUser = null; updateNav(); if (window.App) window.App.navigate("#/"); },
@@ -117,7 +143,7 @@
     });
     // 每 6s 切到下一张（2s transition + 4s 展示）
     var cur = 0;
-    setInterval(function () {
+    var slideTimer = setInterval(function () {
       slides[cur].style.opacity = "0";
       cur = (cur + 1) % slides.length;
       slides[cur].style.opacity = "1";
@@ -156,7 +182,7 @@
       });
     });
     inpLogin.focus();
-    return function () {};
+    return function () { clearInterval(slideTimer); };
   };
 
   // ---- 注册页 ----
@@ -176,7 +202,7 @@
       return s;
     });
     var cur = 0;
-    setInterval(function () { slides[cur].style.opacity = "0"; cur = (cur + 1) % slides.length; slides[cur].style.opacity = "1"; }, 6000);
+    var slideTimer = setInterval(function () { slides[cur].style.opacity = "0"; cur = (cur + 1) % slides.length; slides[cur].style.opacity = "1"; }, 6000);
     view.appendChild(bg);
     view.appendChild(buildAuthBrand());
     var wrap = UI.el("div", { class: "quiet container auth-card auth-card--right" });
@@ -216,7 +242,7 @@
       });
     });
     inpUser.focus();
-    return function () {};
+    return function () { clearInterval(slideTimer); };
   };
 
   window.Pages = Pages;

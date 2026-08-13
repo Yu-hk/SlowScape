@@ -70,7 +70,8 @@
     if (i >= 0) { favorites.splice(i, 1); }
     else {
       favorites.push(a.video_id);
-      if (feed.indexOf(a.video_id) < 0) { feed.unshift(a); save(LS_FEED, feed); }
+      var inFeed = feed.some(function (x) { return x.video_id === a.video_id; });
+      if (!inFeed) { feed.unshift(a); save(LS_FEED, feed); }
     }
     save(LS_FAV, favorites);
     return isFavorite(a.video_id);
@@ -88,9 +89,10 @@
     if (feed.indexOf(a.video_id) < 0) { feed.unshift(a); save(LS_FEED, feed); }
   }
   // 把 localStorage 中"后端没有"的过期项清掉，防旧会话/旧后端的孤儿视频污染前端视图
+  // 但保留被收藏的资产（其 id 可能来自素材库而非生成历史，不应被当作孤儿清除）
   function removeStaleFeed(backendIds) {
     var before = feed.length;
-    feed = feed.filter(function (a) { return !!backendIds[a.video_id]; });
+    feed = feed.filter(function (a) { return !!backendIds[a.video_id] || favorites.indexOf(a.video_id) >= 0; });
     if (feed.length !== before) save(LS_FEED, feed);
     return before - feed.length;
   }

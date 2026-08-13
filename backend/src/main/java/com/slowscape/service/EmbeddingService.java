@@ -6,7 +6,6 @@ import com.slowscape.entity.VideoAssetEntity;
 import com.slowscape.repo.VideoAssetRepo;
 import com.slowscape.config.DatabaseInitializer;
 import jakarta.annotation.PostConstruct;
-import jakarta.persistence.EntityManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -32,7 +31,6 @@ public class EmbeddingService {
     private final String apiKey;
     private final String baseUrl;
     private final VideoAssetRepo assetRepo;
-    private final EntityManager entityManager;
     private final DatabaseInitializer dbInit;
     private final ConfigService config;
     private final HttpClient http;
@@ -40,12 +38,11 @@ public class EmbeddingService {
     public EmbeddingService(
             @Value("${slowscape.wan.api-key:}") String apiKey,
             @Value("${slowscape.wan.base-url:https://dashscope.aliyuncs.com}") String baseUrl,
-            VideoAssetRepo assetRepo, EntityManager entityManager, DatabaseInitializer dbInit,
+            VideoAssetRepo assetRepo, DatabaseInitializer dbInit,
             ConfigService config) {
         this.apiKey = apiKey;
         this.baseUrl = baseUrl;
         this.assetRepo = assetRepo;
-        this.entityManager = entityManager;
         this.dbInit = dbInit;
         this.config = config;
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
@@ -139,12 +136,8 @@ public class EmbeddingService {
                     float[] vec = embed(text);
                     if (vec != null && vec.length > 0) {
                         String literal = toVectorLiteral(vec);
-                        // 用原生 SQL 写入 pgvector 列
-                        entityManager.createNativeQuery(
-                                "UPDATE video_assets SET embedding = CAST(:vec AS vector) WHERE video_id = :id")
-                                .setParameter("vec", literal)
-                                .setParameter("id", item.getVideoId())
-                                .executeUpdate();
+                        // 通过 DatabaseInitializer 的事务方法写入 pgvector 列
+                        dbInit.updateEmbedding(item.getVideoId(), literal);
                         log.info("[Embedding] 已更新 {} → {} dims", item.getTitle(), vec.length);
                     }
                     Thread.sleep(1500); // 限流
@@ -167,19 +160,10 @@ public class EmbeddingService {
 
         String literal = toVectorLiteral(queryVec);
         try {
-            @SuppressWarnings("unchecked")
-            List<Object[]> rows = entityManager.createNativeQuery(
-                    "SELECT video_id, poster, embedding <-> CAST(:vec AS vector) AS dist " +
-                    "FROM video_assets WHERE source = 'library' AND embedding IS NOT NULL " +
-                    "AND (:exclude IS NULL OR video_id != :exclude) " +
-                    "ORDER BY dist ASC LIMIT 1")
-                    .setParameter("vec", literal)
-                    .setParameter("exclude", excludeVideoId)
-                    .getResultList();
-
-            if (!rows.isEmpty()) {
-                String matchedPoster = (String) rows.get(0)[1];
-                double dist = ((Number) rows.get(0)[2]).doubleValue();
+            Object[] row = dbInit.searchEmbedding(literal, excludeVideoId);
+            if (row != null && row.length > 2) {
+                String matchedPoster = (String) row[1];
+                double dist = ((Number) row[2]).doubleValue();
                 log.info("[Embedding] 向量搜索匹配: poster={}, dist={}", matchedPoster, String.format("%.4f", dist));
                 return matchedPoster;
             }
