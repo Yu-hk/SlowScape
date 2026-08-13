@@ -26,7 +26,7 @@ public class AdminController {
         this.metricsService = metricsService;
     }
 
-    /** 管理员登录（账号 admin / 密码 admin123） */
+    /** 管理员登录（账号/密码由 ADMIN_USERNAME / ADMIN_PASSWORD 环境变量决定，默认 admin / admin123） */
     @PostMapping("/login")
     public ApiResponse<?> login(@RequestBody Map<String, String> body) {
         String login = body.getOrDefault("username", "");

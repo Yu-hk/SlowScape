@@ -10,13 +10,12 @@ import com.slowscape.service.provider.VideoProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
-
-import jakarta.persistence.EntityManager;
 
 @Service
 public class GenerationService {
@@ -31,18 +30,16 @@ public class GenerationService {
     private final ConfigService config;
     private final ReferenceSelectorService refSelector;
 
-    private final Semaphore concurrencyLimit = new Semaphore(3);
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(5);
-    private final EntityManager entityManager;
 
     public GenerationService(ProviderRouter router, LibraryService library,
                               ImageAnalyzerService imageAnalyzer, GenerationTaskRepo taskRepo,
-                              VideoAssetRepo assetRepo, EntityManager entityManager,
+                              VideoAssetRepo assetRepo,
                               MetricsService metrics, ConfigService config,
                               ReferenceSelectorService refSelector) {
         this.router = router; this.library = library;
         this.imageAnalyzer = imageAnalyzer; this.taskRepo = taskRepo; this.assetRepo = assetRepo;
-        this.entityManager = entityManager; this.metrics = metrics;
+        this.metrics = metrics;
         this.config = config; this.refSelector = refSelector;
     }
 
@@ -160,15 +157,17 @@ public class GenerationService {
                 ScheduledFuture<?>[] handle = new ScheduledFuture<?>[1];
                 handle[0] = scheduler.scheduleAtFixedRate(() -> {
                     try {
-                        if (isTerminal(task)) return;
+                        if (isTerminal(task)) { cancelPoll(handle[0]); return; }
                         if (System.currentTimeMillis() - startedAt > pollTimeout) {
                             fallbackToMock(task, duration, resolution, references, provider.name() + " 超时");
+                            cancelPoll(handle[0]);
                             return;
                         }
                         VideoProvider.PollResult pr = provider.poll(providerTaskId);
                         if ("succeeded".equals(pr.status)) {
                             if (pr.videoUrl == null || pr.videoUrl.isBlank()) {
                                 fallbackToMock(task, duration, resolution, references, provider.name() + " 无视频 URL");
+                                cancelPoll(handle[0]);
                                 return;
                             }
                             VideoAsset asset = buildAssetFromProvider(task, duration, resolution, references, pr.videoUrl, provider.name());
@@ -176,8 +175,10 @@ public class GenerationService {
                             task.setAsset(asset); task.setStatus("succeeded");
                             task.setUpdated_at(Instant.now().toString()); updateTaskStatus(task);
                             metrics.recordTaskSucceeded();
+                            cancelPoll(handle[0]);
                         } else if ("failed".equals(pr.status)) {
                             fallbackToMock(task, duration, resolution, references, provider.name() + " 任务失败");
+                            cancelPoll(handle[0]);
                         }
                     } catch (Exception e) { log.warn("[generation] poll error: {}", e.getMessage()); }
                 }, 0, pollInterval, TimeUnit.MILLISECONDS);
@@ -300,9 +301,10 @@ public class GenerationService {
         return assetRepo.findById(videoId).map(VideoAssetEntity::toModel).orElse(null);
     }
 
+    @Transactional
     public VideoAsset removeFromFeed(String videoId) {
         return assetRepo.findById(videoId).map(e -> {
-            entityManager.remove(e);  // 直接删实体
+            assetRepo.delete(e);
             return e.toModel();
         }).orElse(null);
     }
@@ -320,15 +322,16 @@ public class GenerationService {
     }
 
     public int activeCount() {
-        List<String> active = List.of("queued", "processing");
-        return taskRepo.findAll().stream()
-            .map(e -> e.getStatus() != null ? e.getStatus() : "")
-            .filter(active::contains)
-            .mapToInt(x -> 1).sum();
+        return (int) taskRepo.countByStatusIn(List.of("queued", "processing"));
     }
 
     private boolean isTerminal(GenerationTask t) {
         return List.of("succeeded", "failed", "cancelled").contains(t.getStatus());
+    }
+
+    /** 取消轮询调度，避免任务已终态后仍持续空转至超时。 */
+    private static void cancelPoll(ScheduledFuture<?> handle) {
+        if (handle != null && !handle.isDone()) handle.cancel(false);
     }
 
     private static VideoAsset deepCopy(VideoAsset src) {

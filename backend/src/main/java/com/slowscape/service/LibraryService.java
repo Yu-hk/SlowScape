@@ -84,19 +84,45 @@ public class LibraryService {
     }
 
     public Map<String, Object> list(int page, int limit, String scene, String sort) {
-        List<VideoAssetEntity> all = repo.findBySource("library");
-        List<VideoAsset> items = all.stream().map(VideoAssetEntity::toModel).toList();
+        List<VideoAsset> items = repo.findBySource("library").stream()
+                .map(VideoAssetEntity::toModel)
+                .filter(a -> matchesScene(a, scene))
+                .sorted(comparatorFor(sort))
+                .toList();
         int total = items.size();
-        int start = (page - 1) * limit;
-        int end = Math.min(start + limit, total);
+        int safeLimit = Math.max(1, limit);
+        int safePage = Math.max(1, page);
+        int start = (safePage - 1) * safeLimit;
+        int end = Math.min(start + safeLimit, total);
         List<VideoAsset> paged = start >= total ? List.of() : items.subList(start, end);
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("items", paged);
         r.put("total", total);
-        r.put("page", page);
-        r.put("limit", limit);
+        r.put("page", safePage);
+        r.put("limit", safeLimit);
         r.put("has_more", end < total);
         return r;
+    }
+
+    /** 场景过滤：null/空/free 视为不过滤；gradient 兼容 ai_generated 标签。 */
+    private static boolean matchesScene(VideoAsset a, String scene) {
+        if (scene == null || scene.isBlank() || "free".equals(scene)) return true;
+        List<String> tags = a.getScene_tags();
+        if (tags == null || tags.isEmpty()) return false;
+        for (String t : tags) {
+            if (t.equals(scene)) return true;
+            if ("gradient".equals(scene) && "ai_generated".equals(t)) return true;
+        }
+        return false;
+    }
+
+    /** 排序：默认 recent 按 created_at 降序（ISO-8601 字符串可比）。 */
+    private static Comparator<VideoAsset> comparatorFor(String sort) {
+        return switch (sort == null ? "recent" : sort) {
+            case "oldest" -> Comparator.comparing(VideoAsset::getCreated_at, Comparator.nullsLast(Comparator.naturalOrder()));
+            case "title" -> Comparator.comparing(VideoAsset::getTitle, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER));
+            default -> Comparator.comparing(VideoAsset::getCreated_at, Comparator.nullsLast(Comparator.reverseOrder()));
+        };
     }
 
     public VideoAsset get(String videoId) {

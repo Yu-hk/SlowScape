@@ -7,6 +7,8 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import jakarta.annotation.PostConstruct;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.SecretKey;
@@ -15,6 +17,8 @@ import java.util.*;
 
 @Service
 public class AuthService {
+    private static final Logger log = LoggerFactory.getLogger(AuthService.class);
+    private static final String DEFAULT_JWT_SECRET = "SlowScape-MVP-JWT-Secret-Key-2026-07-28-Temp";
 
     private final UserRepo userRepo;
     private SecretKey jwtKey;
@@ -26,15 +30,30 @@ public class AuthService {
     @PostConstruct
     void init() {
         String secret = System.getenv("JWT_TOKEN_SECRET");
-        if (secret == null || secret.isBlank()) secret = "SlowScape-MVP-JWT-Secret-Key-2026-07-28-Temp";
+        if (secret == null || secret.isBlank()) {
+            secret = DEFAULT_JWT_SECRET;
+            log.warn("[Auth] 未设置 JWT_TOKEN_SECRET，使用开发默认密钥（生产环境务必设置）");
+        }
         this.jwtKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
-        // 种子管理员
-        if (!userRepo.existsByUsername("admin")) {
-            String hash = BCrypt.withDefaults().hashToString(10, "admin123".toCharArray());
-            UserEntity admin = new UserEntity(UUID.randomUUID().toString(), "admin", "admin@mansu.app", hash);
+
+        // 种子管理员（账号/密码/邮箱可用环境变量覆盖）
+        String adminUser = envOr("ADMIN_USERNAME", "admin");
+        String adminPass = envOr("ADMIN_PASSWORD", "admin123");
+        String adminEmail = envOr("ADMIN_EMAIL", "admin@mansu.app");
+        if (!userRepo.existsByUsername(adminUser)) {
+            String hash = BCrypt.withDefaults().hashToString(10, adminPass.toCharArray());
+            UserEntity admin = new UserEntity(UUID.randomUUID().toString(), adminUser, adminEmail, hash);
             admin.setRole("admin");
             userRepo.save(admin);
         }
+        if ("admin123".equals(adminPass)) {
+            log.warn("[Auth] 使用默认管理员密码，生产环境请通过 ADMIN_PASSWORD 覆盖");
+        }
+    }
+
+    private static String envOr(String key, String def) {
+        String v = System.getenv(key);
+        return (v == null || v.isBlank()) ? def : v;
     }
 
     public UserProfile register(String username, String email, String password) {

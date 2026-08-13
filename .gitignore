@@ -2,10 +2,15 @@
 backend/target/
 backend/BOOT-INF/
 
-# ---------- Local databases (H2 dev) ----------
+# ---------- Local databases ----------
 *.mv.db
 *.trace.db
 *.lock.db
+
+# ---------- 环境变量 / 密钥（切勿提交真实 Key） ----------
+.env
+.env.*
+!.env.example
 
 # ---------- IDE ----------
 .idea/

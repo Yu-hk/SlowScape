@@ -25,7 +25,7 @@ public class GenerationController {
 
     @PostMapping("/generate")
     public ApiResponse<Map<String, Object>> generate(@RequestBody Map<String, Object> body) {
-        String prompt = body.containsKey("prompt") ? ((String) body.get("prompt")).trim() : "";
+        String prompt = body.get("prompt") instanceof String s ? s.trim() : "";
         if (prompt.isBlank())
             return ApiResponse.fail(2001, "景色描述不能为空");
         if (prompt.length() > 200)
@@ -53,7 +53,7 @@ public class GenerationController {
 
     @PostMapping("/suggest-references")
     public ApiResponse<Map<String, Object>> suggestReferences(@RequestBody Map<String, Object> body) {
-        String prompt = body.containsKey("prompt") ? ((String) body.get("prompt")).trim() : "";
+        String prompt = body.get("prompt") instanceof String s ? s.trim() : "";
         Map<String, Object> r = generation.suggestReferences(prompt);
         return ApiResponse.ok(r);
     }
