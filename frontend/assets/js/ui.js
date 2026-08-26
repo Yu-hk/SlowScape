@@ -1,5 +1,5 @@
 /* =========================================================================
-   漫溯 · ui.js
+   慢境 · ui.js
    通用 UI 助手：Lucide 图标渲染（返回 DOM 节点）、元素创建、渐进视频加载、Toast、工具。
    本文件与 pages.js / app.js 的调用约定一致：UI.icon 返回节点、UI.el(tag,attrs,children)。
    ========================================================================= */
@@ -243,11 +243,11 @@
     toastTimer = setTimeout(function () { toastEl.classList.remove("show"); }, 2600);
   }
 
-  // ---- 视频卡（首页 Bento / 我的风景库 共用） ----
+  // ---- 视频卡（首页长卷 / 风景册 共用） ----
+  // 长卷比例节奏：16:9 → 4:3 → 16:10 → 16:9 → 3:4 → 4:3 循环，靠真实比例差营造错落
   function ratioClassForIndex(i) {
-    if (i % 6 === 0) return " span-2";
-    if (i % 5 === 1) return " ratio-43";
-    return "";
+    var pat = ["", " ratio-43", " ratio-1610", "", " ratio-34", " ratio-43"];
+    return pat[i % pat.length];
   }
   function buildCard(a, fresh, i) {
     var cls = "card enter" + (fresh ? " is-new" : "") + (i >= 0 ? ratioClassForIndex(i) : "");
@@ -265,6 +265,27 @@
     function go() { if (window.App) window.App.navigate("#/watch/" + a.video_id); }
     card.addEventListener("click", go);
     card.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+
+    // hover 延时起播 preview：慢半拍（550ms）才动，移出即收回；触屏与 reduced-motion 不启用
+    var canHover = window.matchMedia && window.matchMedia("(hover: hover)").matches;
+    var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (canHover && !reduced && a.preview && /^https?:/.test(String(a.preview))) {
+      var hoverTimer = null, hoverVideo = null;
+      card.addEventListener("mouseenter", function () {
+        hoverTimer = setTimeout(function () {
+          if (hoverVideo) return;
+          hoverVideo = el("video", { class: "hover-play", muted: "", loop: "", playsinline: "", preload: "auto", src: a.preview });
+          hoverVideo.muted = true;
+          hoverVideo.addEventListener("playing", function () { if (hoverVideo) hoverVideo.classList.add("ready"); });
+          thumb.appendChild(hoverVideo);
+          var p = hoverVideo.play(); if (p && p.catch) p.catch(function () {});
+        }, 550);
+      });
+      card.addEventListener("mouseleave", function () {
+        if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+        if (hoverVideo) { try { hoverVideo.pause(); } catch (e) {} if (hoverVideo.parentNode) hoverVideo.parentNode.removeChild(hoverVideo); hoverVideo = null; }
+      });
+    }
     return card;
   }
 

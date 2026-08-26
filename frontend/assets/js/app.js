@@ -1,5 +1,5 @@
 /* =========================================================================
-   漫溯 · app.js
+   慢境 · app.js
    启动器：主题管理、底部/侧边导航、hash 路由、全局「生成中」呼吸指示。
    ========================================================================= */
 (function () {
@@ -35,7 +35,8 @@
     view = document.getElementById("view");
 
     var brand = UI.el("div", { class: "brand" }, [
-      UI.el("span", { class: "zh", text: "漫溯" })
+      UI.el("span", { class: "zh", text: "慢境" }),
+      UI.el("span", { class: "en", text: "SlowScape" })
     ]);
     breathInd = UI.el("div", { class: "breath-indicator" }, [
       UI.el("span", { class: "dot" }), UI.el("span", { text: "生成中" })
@@ -52,6 +53,11 @@
       ]);
       tabbar.appendChild(tab);
     });
+    // 桌面端 sidebar 顶部品牌位（移动端 CSS 隐藏，topbar 内 brand 仍生效）
+    tabbar.insertBefore(UI.el("a", { class: "brand side-brand", href: "#/" }, [
+      UI.el("span", { class: "zh", text: "慢境" }),
+      UI.el("span", { class: "en", text: "SlowScape" })
+    ]), tabbar.firstChild);
     updateThemeBtn();
   }
 

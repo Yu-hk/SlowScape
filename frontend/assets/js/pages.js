@@ -1,5 +1,5 @@
 /* =========================================================================
-   漫溯 · pages.js
+   慢境 · pages.js
    四个页面：home（舒缓视频流）/ generate（安静生成）/ watch（沉浸播放+呼吸引导）/ mine（风景库）
    全部使用 Lucide 图标 + Token 颜色，无 emoji、无裸 hex。
    ========================================================================= */
@@ -33,47 +33,68 @@
     });
     return items;
   }
-  function renderBento(host, items, opts) {
-    host.innerHTML = "";
-    items.forEach(function (a, i) { host.appendChild(UI.buildCard(a, !!(opts && opts.generated), i)); });
-  }  // ============================================================
+  // ============================================================
   // 首页 / 舒缓视频流
   // ============================================================
   window.Pages = window.Pages || {};
 
-  // 客户端分页：每页 step 条，底部"看看更多"按钮。
+  // 客户端分页：每页 step 条。有存量时给"再往下走一段"，走完了给"停一停"页脚。
   function paginate(host, getAll, opts) {
     opts = opts || {};
     var step = opts.step || 9;
     var shown = step;
-    var moreBtn = null;
+    var moreBtn = null, restEl = null;
+    function clearFoot() {
+      if (moreBtn && moreBtn.parentNode) moreBtn.parentNode.removeChild(moreBtn);
+      moreBtn = null;
+      if (restEl && restEl.parentNode) restEl.parentNode.removeChild(restEl);
+      restEl = null;
+    }
     function render() {
       var all = getAll() || [];
       if (shown > all.length) shown = all.length;
       else if (shown < step && all.length >= step) shown = step;
       host.innerHTML = "";
       for (var idx = 0; idx < shown && idx < all.length; idx++) {
-        // featured 模式：第一张传 i=0（拿到 .span-2），再手动加 .card--featured；其余传 i=-1 跳过 ratioClassForIndex，让 .bento--three 保持节奏统一。
-        var iArg = (opts.featured && idx === 0) ? 0 : -1;
-        var card = UI.buildCard(all[idx], !!opts.generated, iArg);
-        if (opts.featured && idx === 0) card.classList.add("card--featured");
-        host.appendChild(card);
+        host.appendChild(UI.buildCard(all[idx], !!opts.generated, idx));
       }
-      if (moreBtn && moreBtn.parentNode) moreBtn.parentNode.removeChild(moreBtn);
-      moreBtn = null;
+      clearFoot();
+      if (!host.parentNode) return all;
       if (shown < all.length) {
-        moreBtn = UI.el("button", { class: "btn btn-ghost load-more", type: "button", text: "看看更多 · 还有 " + (all.length - shown) + " 片" });
+        moreBtn = UI.el("button", { class: "btn btn-ghost load-more", type: "button", text: "再往下走一段 · 还有 " + (all.length - shown) + " 片" });
         moreBtn.addEventListener("click", function () { shown += step; render(); });
-        if (host.parentNode) host.parentNode.appendChild(moreBtn);
+        host.parentNode.appendChild(moreBtn);
+      } else if (all.length > 0) {
+        restEl = UI.el("div", { class: "rest" }, [
+          UI.el("span", { class: "rest-dot" }),
+          UI.el("span", { text: "走到这里，就停一停" })
+        ]);
+        host.parentNode.appendChild(restEl);
       }
       return all;
     }
     return { render: render };
   }
 
+  // ---- 慢时间：四时系统（晨 5-11 / 午 11-17 / 暮 17-20 / 夜 20-5） ----
+  var PHASES = {
+    morning: { key: "晨", greet: "晨安，雾还没散。" },
+    noon:    { key: "午", greet: "午安，光正好。" },
+    dusk:    { key: "暮", greet: "天快黑了，浪还慢着。" },
+    night:   { key: "夜", greet: "夜安，星星替你值勤。" }
+  };
+  function phaseNow() {
+    var h = new Date().getHours();
+    if (h >= 5 && h < 11) return "morning";
+    if (h >= 11 && h < 17) return "noon";
+    if (h >= 17 && h < 20) return "dusk";
+    return "night";
+  }
+
   window.Pages.home = function (view) {
     view.innerHTML = "";
-    var root = UI.el("div", { class: "home" });
+    var phase = phaseNow();
+    var root = UI.el("div", { class: "home", "data-phase": phase });
 
     // 大地背景：与登录极光、详情深海拼成"天·地·海"世界轴；纯自然本地图，缓慢轮播
     var LAND_IMG = [
@@ -95,29 +116,57 @@
     }, 8000);
     root.appendChild(bg);
 
-    var hero = UI.el("section", { class: "hero" });
-    hero.appendChild(UI.el("div", { class: "scrim" }));
-    hero.appendChild(UI.el("div", { class: "greeting" }, [
-      UI.el("div", { class: "eyebrow", text: "漫溯 · 此刻" }),
-      UI.el("h1", { text: "今天有点累？让一片竹林替你呼吸三分钟。" }),
-      UI.el("p", { text: "挑一片风景，把呼吸交还给身体。" })
+    // ---- 此刻舞台：全屏慢视频 + 四时问候 + 呼吸条（吸 4s · 屏 7s · 呼 8s） ----
+    var featured = unionLibraryFeed()[0] || MOCK.library[0];
+    var stage = UI.el("section", { class: "stage", role: "button", tabindex: "0", "aria-label": "进入沉浸观看" });
+    stage.appendChild(UI.el("div", { class: "scrim" }));
+    stage.appendChild(UI.el("div", { class: "stage-greet" }, [
+      UI.el("div", { class: "eyebrow", text: PHASES[phase].key + " · 此刻" }),
+      UI.el("h1", { text: PHASES[phase].greet }),
+      UI.el("p", { class: "stage-meta", text: (featured.title || UI.sceneLabel(UI.assetGroup(featured))) + " · " + (featured.source === "library" ? "官方库" : "我的生成") + " · 约 " + (featured.duration || 12) + " 秒" })
     ]));
-    root.appendChild(hero);
+    var breathText = UI.el("span", { class: "phase-text", text: "吸 · 4" });
+    stage.appendChild(UI.el("div", { class: "stage-breath" }, [
+      UI.el("div", { class: "bar" }, UI.el("i")),
+      breathText
+    ]));
+    root.appendChild(stage);
     view.appendChild(root);
-    UI.mountProgressiveVideo(hero, MOCK.library[0], { upgrade: true });
+    var stageVideo = UI.mountProgressiveVideo(stage, featured, { upgrade: true });
+    function goStage() { if (featured) window.App.navigate("#/watch/" + featured.video_id); }
+    stage.addEventListener("click", goStage);
+    stage.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goStage(); } });
+
+    // 呼吸条文字与 CSS 19s 填充动画同频（吸 4s · 屏 7s · 呼 8s）
+    var BREATH = [{ n: "吸", d: 4000 }, { n: "屏", d: 7000 }, { n: "呼", d: 8000 }];
+    var bIdx = 0, bTimer = null, bCount = null;
+    var reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    function bStep() {
+      var p = BREATH[bIdx], remain = Math.ceil(p.d / 1000);
+      breathText.textContent = p.n + " · " + remain;
+      bCount = setInterval(function () { remain--; if (remain > 0) breathText.textContent = p.n + " · " + remain; }, 1000);
+      bTimer = setTimeout(function () { clearInterval(bCount); bIdx = (bIdx + 1) % BREATH.length; bStep(); }, p.d);
+    }
+    if (reducedMotion) breathText.textContent = "随它呼吸"; else bStep();
+
+    // ---- 风向 + 风景长卷 ----
     var sec = UI.el("section", { class: "section container" });
       sec.appendChild(UI.el("div", { class: "section-head" }, [
         UI.el("div", {}, [
-          UI.el("h2", { class: "section-title", text: "我的风景" }),
+          UI.el("h2", { class: "section-title", text: "风景长卷" }),
           UI.el("div", { class: "section-sub", text: "随呼吸缓缓展开" })
         ]),
-        UI.el("a", { class: "btn btn-ghost", href: "#/generate" }, [UI.icon("plus", 20), document.createTextNode("生成一片")])
+        UI.el("a", { class: "btn btn-ghost", href: "#/generate" }, [UI.icon("plus", 20), document.createTextNode("种一片")])
       ]));
-    // —— 场景分类筛选：按后端 scene_tags 维度聚合（数据层已具备，前端动态生成） ——
+    // —— 风向：按后端 scene_tags 维度聚合，一缕风把你带到某片风景 ——
     var sceneFilter = "all";
     var sceneOrder = ["rainy_forest", "dusk_coast", "snowy_pine", "misty_wheat", "free", "gradient"];
     function normScene(k) { return k === "ai_generated" ? "gradient" : k; }
-    var chips = UI.el("div", { class: "chips filter-row" });
+    var winds = UI.el("div", { class: "winds" }, [
+      UI.el("span", { class: "winds-label" }, [UI.icon("wind", 16), document.createTextNode("风向")])
+    ]);
+    var chips = UI.el("div", { class: "chips" });
+    winds.appendChild(chips);
     function buildChips() {
       var present = {};
       unionLibraryFeed().forEach(function (a) { present[normScene(UI.assetGroup(a))] = true; });
@@ -135,13 +184,13 @@
       });
     }
     buildChips();
-    sec.appendChild(chips);
-    var grid = UI.el("div", { class: "bento bento--three" });
+    sec.appendChild(winds);
+    var grid = UI.el("div", { class: "scroll" });
     function filteredFeed() {
       var list = unionLibraryFeed();
       return sceneFilter === "all" ? list : list.filter(function (a) { return normScene(UI.assetGroup(a)) === sceneFilter; });
     }
-    var pager = paginate(grid, filteredFeed, { step: 9, featured: true });
+    var pager = paginate(grid, filteredFeed, { step: 9 });
     sec.appendChild(grid);
     pager.render();
       root.appendChild(sec);
@@ -156,9 +205,14 @@
           UI.toast("一片新的风景长好了");
         }
       });
-      // 首次加载从后端拉真实素材库 + 生成历史，结束后用最新列表重绘 bento。
+      // 首次加载从后端拉真实素材库 + 生成历史，结束后用最新列表重绘长卷。
       Promise.all([syncBackendFeed(), syncBackendLibrary()]).then(function () { buildChips(); pager.render(); });
-      return function () { unsub(); clearInterval(landTimer); };
+      return function () {
+        unsub(); clearInterval(landTimer);
+        if (bTimer) clearTimeout(bTimer);
+        if (bCount) clearInterval(bCount);
+        if (stageVideo && stageVideo.destroy) stageVideo.destroy();
+      };
     };
 
   // ============================================================
@@ -171,7 +225,7 @@
     var wrap = UI.el("div", { class: "quiet container" });
     var form = UI.el("form", { class: "form" });
     var lead = UI.el("div", { class: "lead" }, [
-      UI.el("h2", { text: "想看一片什么样的风景？" }),
+      UI.el("h2", { text: "想种一片什么样的风景？" }),
       UI.el("p", { text: "描述得越具体，它越像你心里那片安静。" })
     ]);
     var ta = UI.el("textarea", {
@@ -179,12 +233,12 @@
       placeholder: "例如：被薄雾覆盖的针叶林，风很轻", "aria-label": "描述你想看到的景色"
     });
     var row = UI.el("div", { class: "row" }, [
-      UI.el("span", { class: "label", text: "或，从预设开始" }),
+      UI.el("span", { class: "label", text: "或，从一粒种子开始" }),
       UI.el("span", { class: "t-muted t-mono", id: "charcount", text: "0 / 200" })
     ]);
     var chips = UI.el("div", { class: "chips", id: "chips" });
     var submitZone = UI.el("div", { class: "submit-zone" });
-    var btn = UI.el("button", { class: "btn btn-primary", type: "submit", disabled: "" }, [UI.icon("plus", 20), document.createTextNode("生成一片风景")]);
+    var btn = UI.el("button", { class: "btn btn-primary", type: "submit", disabled: "" }, [UI.icon("plus", 20), document.createTextNode("种下这片风景")]);
     var aiBtnLabel = document.createTextNode("AI 帮我挑参考图");
     var aiBtn = UI.el("button", { class: "btn btn-ghost", type: "button" }, [UI.icon("image", 20), aiBtnLabel]);
     submitZone.appendChild(btn); submitZone.appendChild(aiBtn);
@@ -194,7 +248,7 @@
     form.appendChild(rp.el); form.appendChild(submitZone); form.appendChild(suggestCard);
 
     var doneZone = UI.el("div", { class: "generate-done" });
-    wrap.appendChild(lead); wrap.appendChild(form); wrap.appendChild(doneZone);
+    wrap.appendChild(lead); wrap.appendChild(UI.el("div", { class: "seed-card" }, [form])); wrap.appendChild(doneZone);
     view.appendChild(wrap);
 
     API.getPresets().then(function (res) {
@@ -360,20 +414,40 @@
     var author = UI.el("div", { class: "w-author" });
     var stats = UI.el("div", { class: "w-stats" });
     var desc = UI.el("div", { class: "w-desc" });
-    var commentsSec = UI.el("section", { class: "w-comments", id: "w-comments" });
-    var cdTitle = UI.el("div", { class: "cd-title" });
+    panel.appendChild(meta); panel.appendChild(author); panel.appendChild(stats); panel.appendChild(desc);
+
+    // ---- 耳语抽屉：评论收进右侧滑出层，默认视野只剩风景 ----
+    var whisperCount = UI.el("span", { class: "wh-count" });
+    var whisperClose = UI.el("button", { class: "wh-close", type: "button", "aria-label": "收起耳语" }, UI.icon("x", 18));
     var cdList = UI.el("div", { class: "cd-list" });
     var cdFoot = UI.el("div", { class: "cd-foot" });
-    commentsSec.appendChild(UI.el("div", { class: "cd-head" }, [cdTitle]));
-    commentsSec.appendChild(cdList);
-    commentsSec.appendChild(cdFoot);
-    panel.appendChild(meta); panel.appendChild(author); panel.appendChild(stats); panel.appendChild(desc); panel.appendChild(commentsSec);
+    var whisper = UI.el("aside", { class: "whisper", "aria-label": "评论" }, [
+      UI.el("div", { class: "wh-head" }, [
+        UI.el("span", { class: "wh-title", text: "耳语" }),
+        whisperCount,
+        whisperClose
+      ]),
+      cdList,
+      cdFoot
+    ]);
 
     main.appendChild(hero);
     main.appendChild(panel);
     shell.appendChild(main);
     root.appendChild(shell);
+    root.appendChild(whisper);
     view.appendChild(root);
+
+    // 抽屉开合：控制条评论按钮 / 热度行评论数 / Esc / 关闭钮 四处入口
+    var whisperOpen = false, btnWhisper = null;
+    function setWhisper(open) {
+      whisperOpen = open;
+      whisper.classList.toggle("open", open);
+      if (btnWhisper) btnWhisper.classList.toggle("is-on", open);
+      resetIdle();
+    }
+    whisperClose.addEventListener("click", function () { setWhisper(false); });
+    root.addEventListener("keydown", function (e) { if (e.key === "Escape" && whisperOpen) setWhisper(false); });
 
     function bumpPlay(vid) {
       try { var k = "slowscape.plays", m = JSON.parse(localStorage.getItem(k) || "{}"); m[vid] = (m[vid] || 0) + 1; localStorage.setItem(k, JSON.stringify(m)); return m[vid]; } catch (e) { return 0; }
@@ -484,7 +558,7 @@
 
     function renderAuthor(a) {
       var isLib = a.source === "library";
-      var aname = isLib ? "漫溯 · 官方库" : ((window.Auth && window.Auth.username) || "我");
+      var aname = isLib ? "慢境 · 官方库" : ((window.Auth && window.Auth.username) || "我");
       author.innerHTML = "";
       var avatar = UI.el("div", { class: "w-avatar", text: (aname.slice(0, 1) || "?").toUpperCase() });
       var info = UI.el("div", { class: "w-author-info" });
@@ -511,7 +585,9 @@
       var heatRow = UI.el("div", { class: "w-heat" });
       heatRow.appendChild(UI.el("div", { class: "w-heat-item" }, [UI.icon("play", 18), UI.el("span", { text: "你看过 " + getPlay(a.video_id) + " 次" })]));
       cmtLabel = UI.el("span", { text: "0 评论" });
-      heatRow.appendChild(UI.el("div", { class: "w-heat-item" }, [UI.icon("message-circle", 18), cmtLabel]));
+      var cmtItem = UI.el("button", { class: "w-heat-item w-heat-btn", type: "button", "aria-label": "打开耳语" }, [UI.icon("message-circle", 18), cmtLabel]);
+      cmtItem.addEventListener("click", function () { setWhisper(true); });
+      heatRow.appendChild(cmtItem);
       stats.appendChild(metaLine);
       stats.appendChild(heatRow);
     }
@@ -543,7 +619,7 @@
     }
 
     function updateTitleCount(n) {
-      cdTitle.textContent = n > 0 ? "评论 " + n : "评论";
+      whisperCount.textContent = n > 0 ? n + " 条" : "";
       if (cmtLabel) cmtLabel.textContent = n + " 评论";
     }
 
@@ -621,34 +697,58 @@
       if (fav0) btnFav.classList.add("fav-on");
       var btnDl = UI.ctrlButton("download", function () { var a = roam.getActiveAsset(); if (!a || !a.master) return; var d = document.createElement("a"); d.href = a.master; d.download = (a.title || "slowscape") + ".mp4"; d.click(); UI.toast("视频下载中…"); resetIdle(); });
       var btnFs = UI.ctrlButton("maximize", function () { if (!document.fullscreenElement) { (root.requestFullscreen || root.webkitRequestFullscreen || function () {}).call(root); } else if (document.exitFullscreen) { document.exitFullscreen(); } });
-      // 功能分组：[播放] | [上一张 下一张] | [点赞 下载] | [全屏]
-      [grp([btnPlay]), grp([btnPrev, btnNext]), grp([btnFav, btnDl]), grp([btnFs])].forEach(function (g) { controls.appendChild(g); });
+      btnWhisper = UI.ctrlButton("message-circle", function () { setWhisper(!whisperOpen); });
+      btnWhisper.setAttribute("aria-label", "耳语");
+      // 功能分组：[播放] | [上一张 下一张] | [点赞 耳语 下载] | [全屏]
+      [grp([btnPlay]), grp([btnPrev, btnNext]), grp([btnFav, btnWhisper, btnDl]), grp([btnFs])].forEach(function (g) { controls.appendChild(g); });
     }
 
     return function () { if (roam) roam.destroy(); if (pacer) pacer.stop(); if (star) star.destroy(); };
   };
 
   // ============================================================
-  // 我的风景库
+  // 风景册（我的风景库：收藏 + 生成，按场景分组陈列）
   // ============================================================
   window.Pages = window.Pages || {};
   window.Pages.mine = function (view) {
     view.innerHTML = "";
     var wrap = UI.el("div", { class: "section container" });
     wrap.appendChild(UI.el("div", { class: "section-head" }, [
-      UI.el("h2", { class: "section-title", text: "我的风景库" }),
-      UI.el("a", { class: "btn btn-ghost", href: "#/generate" }, [UI.icon("plus", 20), document.createTextNode("生成一片")])
+      UI.el("div", {}, [
+        UI.el("h2", { class: "section-title", text: "风景册" }),
+        UI.el("div", { class: "section-sub", text: "收藏与生成的，都收在这里" })
+      ]),
+      UI.el("a", { class: "btn btn-ghost", href: "#/generate" }, [UI.icon("plus", 20), document.createTextNode("种一片")])
     ]));
-    var host = UI.el("div", { class: "bento", id: "mine-grid" });
-    var pager = paginate(host, unionFavFeed, { step: 12, generated: true });
-    function paint() {
-      var olds = wrap.querySelectorAll(".empty");
-      for (var i = 0; i < olds.length; i++) olds[i].remove();
-      if (!wrap.contains(host)) wrap.appendChild(host);
-      var all = pager.render();
-      if (all.length === 0 && !wrap.querySelector(".empty")) wrap.appendChild(emptyState());
-    }
     view.appendChild(wrap);
+
+    var sceneOrder = ["rainy_forest", "dusk_coast", "snowy_pine", "misty_wheat", "free", "gradient"];
+    function normScene(k) { return k === "ai_generated" ? "gradient" : k; }
+
+    function paint() {
+      Array.prototype.forEach.call(wrap.querySelectorAll(".album-group, .empty"), function (n) { n.remove(); });
+      var all = unionFavFeed();
+      if (!all.length) { wrap.appendChild(emptyState()); return; }
+      var groups = {};
+      all.forEach(function (a) {
+        var k = normScene(UI.assetGroup(a));
+        (groups[k] = groups[k] || []).push(a);
+      });
+      var keys = sceneOrder.filter(function (k) { return groups[k]; })
+        .concat(Object.keys(groups).filter(function (k) { return sceneOrder.indexOf(k) < 0; }));
+      keys.forEach(function (k) {
+        var items = groups[k];
+        var grid = UI.el("div", { class: "scroll" });
+        items.forEach(function (a, i) { grid.appendChild(UI.buildCard(a, false, i)); });
+        wrap.appendChild(UI.el("section", { class: "album-group" }, [
+          UI.el("header", {}, [
+            UI.el("h3", { text: UI.sceneLabel(k) }),
+            UI.el("span", { class: "album-count", text: items.length + " 片" })
+          ]),
+          grid
+        ]));
+      });
+    }
     paint();
     // 首次加载：从后端 feed 同步真实生成历史（其他途径生成的），结束后重绘。
     syncBackendFeed().then(paint);
@@ -662,10 +762,10 @@
   function emptyState() {
     return UI.el("div", { class: "empty" }, [
       UI.el("div", { class: "ic" }, UI.icon("image", 24)),
-      UI.el("h3", { text: "还没有收藏的风景" }),
-      UI.el("p", { text: "挑一片，先喘口气。生成或收藏后，它们会安静地待在这里。" }),
+      UI.el("h3", { text: "风景册还空着" }),
+      UI.el("p", { text: "挑一片，先喘口气。种下或收藏后，它们会安静地待在这里。" }),
       UI.el("div", { class: "chips", style: "justify-content:center" }, [
-        UI.el("a", { class: "btn btn-primary", href: "#/generate" }, [UI.icon("plus", 20), document.createTextNode("生成一片风景")]),
+        UI.el("a", { class: "btn btn-primary", href: "#/generate" }, [UI.icon("plus", 20), document.createTextNode("种一片风景")]),
         UI.el("a", { class: "btn btn-ghost", href: "#/" }, [UI.icon("home", 20), document.createTextNode("去首页看看")])
       ])
     ]);
