@@ -1,5 +1,5 @@
 /* =========================================================================
-   漫溯 · styles.css
+   慢境 · styles.css
    Token source: design-tokens.json (Phase 2, locked)
    Mapping rule: 组件内禁止裸 hex，全部引用 :root[data-theme] CSS 变量。
    图标：Lucide（window.LUCIDE），统一 stroke-width 1.5。
@@ -254,19 +254,17 @@ input:-webkit-autofill { -webkit-box-shadow: 0 0 0 1000px var(--surface) inset; 
 .chip .lucide { color: var(--accent); }
 .filter-row { margin: var(--space-5) 0 var(--space-6); }
 
-/* ---------- 9. Bento grid & video cards ---------- */
+/* ---------- 9. 风景长卷（masonry）& 视频卡 ---------- */
 .section { padding-top: var(--section-phone); padding-bottom: calc(var(--section-phone) + 96px); }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-5); }
 .section-title { font-size: var(--fs-2xl); }
 .section-sub { color: var(--muted); font-size: var(--fs-sm); }
 
-.bento {
-  display: grid; grid-template-columns: repeat(2, 1fr);
-  gap: var(--space-4);
-}
-/* 错落：4:3 与 16:9 交替；用 grid-row span 营造非对称 */
+/* 长卷：CSS 多列瀑布流，靠真实比例差营造错落，像一幅慢慢展开的长卷 */
+.scroll { column-count: 2; column-gap: var(--space-4); }
+.scroll .card { display: block; width: 100%; margin: 0 0 var(--space-4); break-inside: avoid; }
 .card {
-  position: relative; grid-column: span 1;
+  position: relative;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -281,6 +279,14 @@ input:-webkit-autofill { -webkit-box-shadow: 0 0 0 1000px var(--surface) inset; 
 }
 .card .thumb--empty { background: linear-gradient(135deg, var(--surface-warm), var(--accent-soft-2)); }
 .card.ratio-43 .thumb { aspect-ratio: 4 / 3; }
+.card.ratio-1610 .thumb { aspect-ratio: 16 / 10; }
+.card.ratio-34 .thumb { aspect-ratio: 3 / 4; }
+/* hover 延时起播：preview 在缩略图上淡入，慢半拍才动，符合"慢"的气质 */
+.card .thumb video.hover-play {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+  opacity: 0; transition: opacity var(--cloud-drift) var(--ease-soft); pointer-events: none;
+}
+.card .thumb video.hover-play.ready { opacity: 1; }
 .card .thumb .play {
   position: absolute; inset: 0; margin: auto; width: 48px; height: 48px;
   display: flex; align-items: center; justify-content: center;
@@ -306,23 +312,41 @@ input:-webkit-autofill { -webkit-box-shadow: 0 0 0 1000px var(--surface) inset; 
 .enter { opacity: 0; transform: translateY(10px); animation: card-in var(--motion-slow) var(--ease-soft) forwards; }
 @keyframes card-in { to { opacity: 1; transform: translateY(0); } }
 
-/* ---------- 10. Hero 沉浸式视频块 ---------- */
-.hero { position: relative; width: 100%; aspect-ratio: 16 / 10; max-height: 52vh; overflow: hidden; background: var(--surface-warm); }
-.hero .media, .hero video, .hero .poster {
+/* ---------- 10. 此刻舞台（首页全屏慢视频 + 四时问候 + 呼吸条） ---------- */
+.stage { position: relative; width: 100%; aspect-ratio: 16 / 10; max-height: 62vh; min-height: 320px; overflow: hidden; background: transparent; cursor: pointer; }
+.stage .media, .stage video, .stage .poster {
   position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
 }
-.hero .poster { background-size: cover; background-position: center; z-index: 0; }
-.hero video { z-index: 1; opacity: 0; transition: opacity var(--cloud-drift) var(--ease-soft); }
-.hero video.ready { opacity: 1; }
-.hero .scrim { position: absolute; inset: 0; z-index: 2; background: var(--hero-scrim); pointer-events: none; }
-.hero .greeting {
-  position: absolute; z-index: 3; left: 0; right: 0; bottom: 0;
-  padding: var(--space-7) var(--gutter-phone) var(--space-8);
+.stage .poster { background-size: cover; background-position: center; z-index: 0; }
+.stage video { z-index: 1; opacity: 0; transition: opacity var(--cloud-drift) var(--ease-soft); }
+.stage video.ready { opacity: 1; }
+.stage .scrim { position: absolute; inset: 0; z-index: 2; background: var(--hero-scrim); pointer-events: none; }
+.stage-greet {
+  position: absolute; z-index: 3; left: 0; right: 0; bottom: var(--space-9);
+  padding: 0 var(--gutter-phone);
   max-width: var(--container-max); margin: 0 auto;
+  pointer-events: none;
 }
-.hero .greeting .eyebrow { font-size: var(--fs-xs); letter-spacing: var(--ls-caps); text-transform: uppercase; color: color-mix(in srgb, var(--accent-on) 78%, var(--accent)); margin-bottom: var(--space-3); }
-.hero .greeting h1 { color: var(--accent-on); font-size: var(--fs-3xl); line-height: var(--lh-tight); max-width: 18ch; text-shadow: 0 1px 18px rgba(0,0,0,0.28); }
-.hero .greeting p { color: color-mix(in srgb, var(--accent-on) 86%, transparent); margin: var(--space-3) 0 0; max-width: 42ch; font-size: var(--fs-base); }
+.stage-greet .eyebrow { font-size: var(--fs-xs); letter-spacing: 0.3em; text-transform: uppercase; color: color-mix(in srgb, var(--accent-on) 82%, var(--accent-2)); margin-bottom: var(--space-3); }
+.stage-greet h1 { color: var(--accent-on); font-size: var(--fs-3xl); line-height: var(--lh-tight); max-width: 20ch; text-shadow: 0 1px 18px rgba(0,0,0,0.28); }
+.stage-greet .stage-meta { color: color-mix(in srgb, var(--accent-on) 86%, transparent); margin: var(--space-3) 0 0; max-width: 42ch; font-size: var(--fs-sm); }
+
+/* 呼吸条：吸 4s 胀满 · 屏 7s 定住 · 呼 8s 收回（19s 循环，与 4-7-8 呼吸法同频） */
+.stage-breath {
+  position: absolute; z-index: 4; left: 0; right: 0; bottom: var(--space-5);
+  display: flex; align-items: center; gap: var(--space-3);
+  max-width: var(--container-max); margin: 0 auto; padding: 0 var(--gutter-phone);
+  pointer-events: none;
+}
+.stage-breath .bar { flex: 0 0 180px; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--accent-on) 30%, transparent); overflow: hidden; }
+.stage-breath .bar i { display: block; height: 100%; width: 100%; transform: scaleX(0.25); transform-origin: left center; background: var(--accent-on); border-radius: 2px; animation: stage-breath-fill 19s linear infinite; }
+.stage-breath .phase-text { font-size: var(--fs-xs); color: color-mix(in srgb, var(--accent-on) 80%, transparent); font-variant-numeric: tabular-nums; letter-spacing: var(--ls-caps); }
+@keyframes stage-breath-fill {
+  0% { transform: scaleX(0.25); }
+  21% { transform: scaleX(1); }
+  58% { transform: scaleX(1); }
+  100% { transform: scaleX(0.25); }
+}
 
 /* ---------- 11. Breathing（生成进度涟漪 + 呼吸光球） ---------- */
 .breathe-wrap { display: flex; flex-direction: column; align-items: center; gap: var(--space-5); padding: var(--space-6) 0; }
@@ -498,7 +522,6 @@ body.watch-mode #topbar, body.watch-mode #tabbar { display: none; }
   border-radius: 16px; padding: var(--space-6);
   box-shadow: inset 0 1px 0 rgba(205,228,255,0.18), 0 16px 48px rgba(0,0,0,0.34); }
 .watch-panel .w-desc { font-size: var(--fs-md); line-height: 1.7; color: var(--fg); margin-bottom: var(--space-5); padding-left: var(--space-4); border-left: 3px solid var(--accent); }
-.watch-panel .w-comments .cd-list { max-height: 240px; overflow-y: auto; }
 
 @media (max-width: 860px) {
   .watch-shell { padding: calc(var(--space-5) + env(safe-area-inset-top)) var(--gutter-phone) var(--space-8); }
@@ -541,25 +564,24 @@ body.watch-mode #topbar, body.watch-mode #tabbar { display: none; }
 
 .w-desc { font-size: var(--fs-md); line-height: 1.7; color: var(--fg); margin-bottom: var(--space-5); padding-left: var(--space-4); border-left: 3px solid var(--accent); }
 
-/* 评论区（常驻，最下方） */
-.w-comments { margin-top: 0; }
-.w-comments .cd-head { padding: var(--space-4) 0; border-bottom: 1px solid var(--border-soft); margin-bottom: var(--space-4); }
-.w-comments .cd-title { font-family: var(--font-display); font-size: var(--fs-lg); color: var(--fg); }
-.w-comments .cd-list { display: flex; flex-direction: column; gap: var(--space-4); max-height: none; padding: 0; }
-.w-comments .cd-empty, .w-comments .cd-loading { color: var(--fg-2); font-size: var(--fs-sm); text-align: center; padding: var(--space-6) 0; }
-.w-comments .cd-item { display: flex; gap: var(--space-3); }
-.w-comments .cd-avatar { flex: 0 0 auto; width: 34px; height: 34px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--accent); color: var(--accent-on); font-size: var(--fs-sm); font-weight: 600; }
-.w-comments .cd-body { flex: 1; min-width: 0; }
-.w-comments .cd-meta { display: flex; align-items: baseline; gap: var(--space-2); margin-bottom: 2px; }
-.w-comments .cd-name { font-size: var(--fs-sm); font-weight: 600; color: var(--fg); }
-.w-comments .cd-time { font-size: var(--fs-xs); color: var(--fg-2); }
-.w-comments .cd-text { font-size: var(--fs-sm); line-height: 1.55; color: var(--fg-2); word-break: break-word; }
-.w-comments .cd-foot { display: flex; gap: var(--space-2); padding: var(--space-4) 0 0; }
-.w-comments .cd-input { flex: 1; min-width: 0; padding: 10px var(--space-4); border-radius: var(--radius-pill); background: var(--surface-glass); border: 1px solid var(--border-soft); color: var(--fg); font-size: var(--fs-sm); }
-.w-comments .cd-input::placeholder { color: var(--fg-2); }
-.w-comments .cd-send { display: inline-flex; align-items: center; justify-content: center; width: 42px; height: 42px; border-radius: 50%; background: var(--accent); color: var(--accent-on); border: none; cursor: pointer; flex: 0 0 auto; }
-.w-comments .cd-send:disabled { opacity: 0.5; cursor: default; }
-.w-comments .cd-login-hint { display: block; width: 100%; text-align: center; padding: var(--space-3); color: var(--accent-2); font-size: var(--fs-sm); text-decoration: none; }
+/* 评论区（耳语抽屉内复用，类名不再绑定 .w-comments 作用域） */
+.cd-head { padding: 0 0 var(--space-4); border-bottom: 1px solid var(--border-soft); margin-bottom: var(--space-4); }
+.cd-title { font-family: var(--font-display); font-size: var(--fs-lg); color: var(--fg); }
+.cd-list { display: flex; flex-direction: column; gap: var(--space-4); padding: 0; }
+.cd-empty, .cd-loading { color: var(--fg-2); font-size: var(--fs-sm); text-align: center; padding: var(--space-6) 0; }
+.cd-item { display: flex; gap: var(--space-3); }
+.cd-avatar { flex: 0 0 auto; width: 34px; height: 34px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--accent); color: var(--accent-on); font-size: var(--fs-sm); font-weight: 600; }
+.cd-body { flex: 1; min-width: 0; }
+.cd-meta { display: flex; align-items: baseline; gap: var(--space-2); margin-bottom: 2px; }
+.cd-name { font-size: var(--fs-sm); font-weight: 600; color: var(--fg); }
+.cd-time { font-size: var(--fs-xs); color: var(--fg-2); }
+.cd-text { font-size: var(--fs-sm); line-height: 1.55; color: var(--fg-2); word-break: break-word; }
+.cd-foot { display: flex; gap: var(--space-2); padding: var(--space-4) 0 0; }
+.cd-input { flex: 1; min-width: 0; padding: 10px var(--space-4); border-radius: var(--radius-pill); background: var(--surface-glass); border: 1px solid var(--border-soft); color: var(--fg); font-size: var(--fs-sm); }
+.cd-input::placeholder { color: var(--fg-2); }
+.cd-send { display: inline-flex; align-items: center; justify-content: center; width: 42px; height: 42px; border-radius: 50%; background: var(--accent); color: var(--accent-on); border: none; cursor: pointer; flex: 0 0 auto; }
+.cd-send:disabled { opacity: 0.5; cursor: default; }
+.cd-login-hint { display: block; width: 100%; text-align: center; padding: var(--space-3); color: var(--accent-2); font-size: var(--fs-sm); text-decoration: none; }
 
 @media (max-width: 700px) {
   .watch-video { aspect-ratio: 16 / 9; }
@@ -627,19 +649,11 @@ body.watch-mode #topbar, body.watch-mode #tabbar { display: none; }
   #topbar { padding-left: var(--gutter-desktop); padding-right: var(--gutter-desktop); }
   .container { padding-left: var(--gutter-desktop); padding-right: var(--gutter-desktop); }
   .section { padding-top: var(--section-desktop); padding-bottom: calc(var(--section-desktop) + 96px); }
-  .hero { aspect-ratio: 21 / 9; max-height: 46vh; }
-  .hero .greeting { padding-left: var(--gutter-desktop); padding-right: var(--gutter-desktop); }
-  .bento { grid-template-columns: repeat(4, 1fr); gap: var(--space-5); }
-  .bento--three { grid-template-columns: repeat(3, 1fr); }
-  .card.span-2 { grid-column: span 2; }
-  .card.span-2 .thumb { aspect-ratio: 16 / 9; }
-  /* 首页「我的风景」特写首张：跨 2 列 × 2 行，与右上/右下两张小卡齐高；下方正常 3 列。 */
-  .card--featured { grid-column: span 2; grid-row: span 2; align-self: stretch; }
-  .card--featured .thumb { aspect-ratio: 16 / 10; }
-  .card--featured .meta { padding: var(--space-4) var(--space-5) var(--space-5); }
-  .card--featured .meta .title { font-size: 18px; line-height: 1.4; font-weight: var(--w-emphasize); }
-  .card--featured .meta .tag { font-size: var(--fs-xs); padding: 4px 10px; }
-  .card--featured .thumb .play { width: 56px; height: 56px; opacity: 1; transform: scale(1); }
+  .stage { aspect-ratio: 21 / 9; max-height: 58vh; }
+  .stage-greet { padding-left: var(--gutter-desktop); padding-right: var(--gutter-desktop); }
+  .stage-breath { padding-left: var(--gutter-desktop); padding-right: var(--gutter-desktop); }
+  .scroll { column-count: 3; column-gap: var(--space-5); }
+  .scroll .card { margin-bottom: var(--space-5); }
   #tabbar {
     position: fixed; left: 0; top: 0; bottom: 0; width: 240px; flex-direction: column; justify-content: flex-start;
     gap: var(--space-3); border-top: none; border-right: 1px solid var(--border-soft);
@@ -786,3 +800,106 @@ body.is-auth #topbar { display: none; }
 .auth-card .btn-primary { background: linear-gradient(180deg, var(--accent) 0%, color-mix(in srgb, var(--accent), #000 14%) 100%); border-color: color-mix(in srgb, var(--accent), #000 18%); box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.2), 0 6px 14px -4px color-mix(in srgb, var(--accent), #000 40%); font-weight: var(--w-announce); }
 .auth-card .btn-primary:hover { filter: brightness(1.05); transform: translateY(-1px); }
 .auth-card .btn-primary:active { transform: translateY(0); }
+
+/* =========================================================================
+   19. 慢境 2026 重设计：呼吸感 · 慢时间（四时）· 世界轴
+   ========================================================================= */
+
+/* ---- 19.1 四时系统：首页大地背景的遮罩色调随真实时间流转 ----
+   data-phase 由 pages.js 按当前小时计算：
+   morning(5-11) 薄雾 · noon(11-17) 暖野 · dusk(17-20) 金橙 · night(20-5) 深海 */
+.home[data-phase="morning"] .home-bg::after {
+  background: linear-gradient(180deg, rgba(36,48,60,0.34) 0%, rgba(28,38,48,0.24) 40%, rgba(16,24,30,0.52) 100%);
+}
+.home[data-phase="noon"] .home-bg::after {
+  background: linear-gradient(180deg, rgba(52,44,28,0.26) 0%, rgba(40,34,22,0.16) 40%, rgba(24,22,14,0.44) 100%);
+}
+.home[data-phase="dusk"] .home-bg::after {
+  background: linear-gradient(180deg, rgba(28,22,16,0.38) 0%, rgba(28,22,16,0.22) 40%, rgba(14,18,14,0.50) 100%);
+}
+.home[data-phase="night"] .home-bg::after {
+  background: linear-gradient(180deg, rgba(8,12,20,0.52) 0%, rgba(10,14,22,0.36) 40%, rgba(6,10,16,0.62) 100%);
+}
+
+/* ---- 19.2 风向（场景筛选）：一缕风把你带到某片风景 ---- */
+.winds { display: flex; align-items: center; gap: var(--space-3); margin: var(--space-5) 0 var(--space-6); }
+.winds .winds-label { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--fs-sm); font-weight: var(--w-emphasize); color: var(--fg-2); flex: none; }
+.winds .chips { flex: 1; margin: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.winds .chips::-webkit-scrollbar { display: none; }
+
+/* ---- 19.3 页脚：走到这里，就停一停 ---- */
+.rest { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); padding: var(--space-9) 0 var(--space-5); color: var(--muted); font-size: var(--fs-sm); }
+.rest .rest-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--meta); animation: breath-dot var(--breath-phase) var(--ease-standard) infinite; }
+
+/* ---- 19.4 耳语抽屉（watch 页评论收进右侧滑出层，默认视野只剩风景） ---- */
+.whisper {
+  position: fixed; top: 0; right: 0; bottom: 0; z-index: 70;
+  width: min(420px, 94vw);
+  display: flex; flex-direction: column;
+  background: color-mix(in srgb, var(--stage-bg) 74%, transparent);
+  backdrop-filter: blur(28px) saturate(150%); -webkit-backdrop-filter: blur(28px) saturate(150%);
+  border-left: 1px solid rgba(255,255,255,0.10);
+  transform: translateX(103%);
+  transition: transform var(--motion-slow) var(--ease-soft);
+  color: #E7E4DC;
+}
+.whisper.open { transform: translateX(0); }
+.whisper .wh-head { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-5) var(--space-5) var(--space-4); border-bottom: 1px solid rgba(255,255,255,0.08); }
+.whisper .wh-title { font-family: var(--font-display); font-size: var(--fs-lg); color: #E7E4DC; }
+.whisper .wh-count { font-size: var(--fs-xs); color: #7E7A6F; }
+.whisper .wh-close {
+  margin-left: auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 36px; height: 36px; border-radius: 50%;
+  background: rgba(255,255,255,0.06); color: #B5B0A4; border: 1px solid rgba(255,255,255,0.10);
+  transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+.whisper .wh-close:hover { background: rgba(255,255,255,0.12); color: #E7E4DC; }
+.whisper .cd-list { flex: 1; overflow-y: auto; padding: var(--space-4) var(--space-5); }
+.whisper .cd-foot { padding: var(--space-4) var(--space-5) calc(var(--space-5) + env(safe-area-inset-bottom)); border-top: 1px solid rgba(255,255,255,0.08); }
+
+/* ---- 19.5 种子卡（生成页：一句话种一片风景） ---- */
+.seed-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-6); box-shadow: var(--elev-raised); }
+
+/* ---- 19.6 风景册（我的风景库：按场景分组陈列） ---- */
+.album-group { margin-bottom: var(--space-8); }
+.album-group > header { display: flex; align-items: baseline; gap: var(--space-3); margin-bottom: var(--space-4); }
+.album-group h3 { font-size: var(--fs-lg); }
+.album-group .album-count { font-size: var(--fs-xs); color: var(--muted); }
+
+/* ---- 19.7 重设计新增动效的 reduced-motion 兜底 ---- */
+@media (prefers-reduced-motion: reduce) {
+  .stage-breath .bar i { animation: none; transform: scaleX(1); }
+  .card .thumb video.hover-play { display: none; }
+  .whisper { transition: none; }
+}
+
+/* 耳语入口：热度行评论数可作按钮点击（重置 button 默认样式，保持与 w-heat-item 一致外观） */
+.w-heat-btn { background: none; border: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+.w-heat-btn:hover { color: var(--accent-2); }
+
+/* ---- 19.8 桌面端 brand 归位：topbar 左区被 sidebar 覆盖（预存在缺陷），brand 移入 sidebar 顶部 ---- */
+.side-brand { display: none; }
+@media (min-width: 1024px) {
+  #topbar .brand { display: none; }
+  .side-brand { display: flex; align-items: baseline; gap: var(--space-2); padding: 0 var(--space-4) var(--space-5); }
+  #tabbar { padding-top: var(--space-7); }
+}
+
+/* ---- 19.9 长卷区磨砂提亮：减轻大地背景透出的暗带 ----
+   注意：.section 必须 position:relative，否则其背景在层叠顺序中落在 .home-bg(z-index:0) 之下，
+   磨砂不生效且静态内容（如"再往下走一段"按钮）会被 fixed 背景层遮盖 —— 预存在缺陷随此一并修复 */
+.home .section { position: relative; z-index: 1; background: color-mix(in srgb, var(--surface) 88%, transparent); }
+
+/* ---- 19.10 移动端舞台细节：呼吸条缩短、问候语收一档 ---- */
+@media (max-width: 700px) {
+  .stage-breath .bar { flex-basis: 120px; }
+  .stage-greet h1 { font-size: var(--fs-2xl); }
+}
+
+/* ---- 19.11 窄屏细节：chip 文字不折行、风向行 chips 不压缩（超出横向滚动）、卡片 tag 不折行 ---- */
+.chip { white-space: nowrap; }
+.winds .chips .chip { flex: none; }
+.card .meta .tag { white-space: nowrap; }
+@media (max-width: 700px) {
+  .card .meta { flex-wrap: wrap; row-gap: 2px; }
+}

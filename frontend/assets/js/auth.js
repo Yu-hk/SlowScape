@@ -1,5 +1,5 @@
 /* =========================================================================
-   漫溯 · auth.js
+   慢境 · auth.js
    认证客户端 + Token 管理 + 登录/注册页面函数。
    使用 Lucide 图标 + Token 颜色，无 emoji、无裸 hex。
    ========================================================================= */
@@ -102,7 +102,7 @@
   // 登录/注册页左侧品牌语块（卡片靠右时填补左侧留白，窄屏自动隐藏）
   function buildAuthBrand() {
     var brand = UI.el("div", { class: "auth-brand" });
-    brand.appendChild(UI.el("div", { class: "auth-brand__mark", text: "漫溯 · SlowScape" }));
+    brand.appendChild(UI.el("div", { class: "auth-brand__mark", text: "慢境 · SlowScape" }));
     brand.appendChild(UI.el("h1", { class: "auth-brand__title", text: "把风景，慢慢看完" }));
     brand.appendChild(UI.el("p", { class: "auth-brand__sub", text: "用你的呼吸节奏，把一张照片长成一段缓慢流动的电影。" }));
     var feats = UI.el("ul", { class: "auth-brand__feats" });
@@ -152,7 +152,7 @@
     view.appendChild(buildAuthBrand());
     // 卡片（登录页靠右布局，用 auth-card--right 覆盖默认居中）
     var wrap = UI.el("div", { class: "quiet container auth-card auth-card--right" });
-    wrap.appendChild(UI.el("h2", { text: "登录漫溯" }));
+    wrap.appendChild(UI.el("h2", { text: "登录慢境" }));
     wrap.appendChild(UI.el("p", { class: "t-muted", text: "用你的呼吸节奏，一起慢慢来。" }));
     var form = UI.el("form", { class: "form", novalidate: "" });
     var inpLogin = UI.el("input", { class: "field", type: "text", placeholder: "邮箱或用户名", autocomplete: "username", "aria-label": "邮箱或用户名" });
@@ -206,7 +206,7 @@
     view.appendChild(bg);
     view.appendChild(buildAuthBrand());
     var wrap = UI.el("div", { class: "quiet container auth-card auth-card--right" });
-    wrap.appendChild(UI.el("h2", { text: "加入漫溯" }));
+    wrap.appendChild(UI.el("h2", { text: "加入慢境" }));
     wrap.appendChild(UI.el("p", { class: "t-muted", text: "注册后，你的风景会永久留在这里。" }));
     var form = UI.el("form", { class: "form", novalidate: "" });
     var inpUser = UI.el("input", { class: "field", type: "text", placeholder: "用户名", autocomplete: "username", "aria-label": "用户名" });

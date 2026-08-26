@@ -1,5 +1,5 @@
 /* =========================================================================
-   漫溯 · data.js
+   慢境 · data.js
    Mock 数据层（Phase 3 前端原型，无后端时直接驱动 UI）。
    媒体源：Mixkit CC0 视频（已 curl 校验 206 可用）。
    视频资产三件套严格按 openapi.yaml：poster / preview / master。
