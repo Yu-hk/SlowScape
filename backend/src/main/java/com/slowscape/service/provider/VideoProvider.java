@@ -35,4 +35,16 @@ public interface VideoProvider {
             this.videoUrl = videoUrl;
         }
     }
+
+    /** 与文本消息无关的供应商业务错误分类。 */
+    class ProviderBusinessException extends RuntimeException {
+        private final String providerCode;
+
+        public ProviderBusinessException(String providerCode, String message) {
+            super(message);
+            this.providerCode = providerCode;
+        }
+
+        public String getProviderCode() { return providerCode; }
+    }
 }

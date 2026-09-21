@@ -1,19 +1,50 @@
-// api.js — 后端 API 客户端。后端不可达时回退到 window.MOCK（前端自带 mock 引擎）。
+// api.js — 后端 API 客户端。仅显式开启 SLOWSCAPE_DEMO_MODE 时回退到前端 mock。
 // 路径相对当前 origin，配合后端静态托管可单端口运行，无需跨域。
 (function () {
   "use strict";
   var API_BASE = (window.SLOWSCAPE_API_BASE || "/api/v1/videos");
+  var DEMO_MODE = window.SLOWSCAPE_DEMO_MODE === true;
 
   function req(path, opts) {
     opts = opts || {};
+    var headers = { "Content-Type": "application/json" };
+    if (opts.headers) Object.keys(opts.headers).forEach(function (name) { headers[name] = opts.headers[name]; });
+    var token = window.Auth && window.Auth.token && window.Auth.token();
+    if (token) headers.Authorization = "Bearer " + token;
+    var controller = opts.timeoutMs && window.AbortController ? new window.AbortController() : null;
+    var timeout = controller ? setTimeout(function () { controller.abort(); }, opts.timeoutMs) : null;
     return fetch(API_BASE + path, {
       method: opts.method || "GET",
-      headers: { "Content-Type": "application/json" },
+      headers: headers,
       body: opts.body ? JSON.stringify(opts.body) : undefined,
-    }).then(function (r) { return r.json(); });
+      signal: controller ? controller.signal : undefined,
+      cache: opts.cache,
+    }).then(function (r) {
+      return r.json().then(function (d) {
+        if (!r.ok || !d || d.code !== 0) {
+          var e = new Error((d && d.message) || "请求失败");
+          e.status = r.status; e.code = d && d.code; e.api = true;
+          throw e;
+        }
+        return d;
+      });
+    }).finally(function () { if (timeout) clearTimeout(timeout); });
   }
 
+  function mayUseMock(error) { return DEMO_MODE && error && !error.api; }
+
   function dataOf(d) { return d && d.code === 0 ? d.data : null; }
+  function generationRequest(body) {
+    var key = (window.crypto && window.crypto.randomUUID)
+      ? window.crypto.randomUUID()
+      : String(Date.now()) + "-" + Math.random().toString(36).slice(2);
+    var opts = { method: "POST", body: body, headers: { "Idempotency-Key": key }, timeoutMs: 30000 };
+    // A lost response may follow a successful submission; retry with the same key.
+    return req("/generate", opts).catch(function (error) {
+      if (error && error.api) throw error;
+      return req("/generate", opts);
+    });
+  }
   function mockLib() { return window.MOCK ? window.MOCK.library : []; }
   function mockFeed() { return window.MOCK ? window.MOCK.feedAssets() : []; }
   function findMock(id) {
@@ -32,8 +63,9 @@
     return req("/library" + qs).then(function (d) {
       var data = dataOf(d);
       if (data && data.items) return data.items;
-      return mockLib();
-    }).catch(function () { return mockLib(); });
+      if (DEMO_MODE) return mockLib();
+      throw new Error("素材库数据格式不正确");
+    }).catch(function (e) { if (mayUseMock(e)) return mockLib(); throw e; });
   }
 
   // 我的风景（生成历史）；失败回退 MOCK.feedAssets
@@ -41,35 +73,37 @@
     return req("/feed").then(function (d) {
       var data = dataOf(d);
       if (data && data.items) return data.items;
-      return mockFeed();
-    }).catch(function () { return mockFeed(); });
+      if (DEMO_MODE) return mockFeed();
+      throw new Error("生成历史数据格式不正确");
+    }).catch(function (e) { if (mayUseMock(e)) return mockFeed(); throw e; });
   }
 
   // 生成：后端返回 {task_id, status}，失败回退 MOCK.createGeneration
   function generate(body) {
-    return req("/generate", { method: "POST", body: body }).then(function (d) {
+    return generationRequest(body).then(function (d) {
       var data = dataOf(d);
       if (data && data.task_id) return { backend: true, task_id: data.task_id };
       throw new Error("no task_id");
-    }).catch(function () {
-      if (window.MOCK) {
+    }).catch(function (e) {
+      if (mayUseMock(e) && window.MOCK) {
         var t = window.MOCK.createGeneration(body);
         return { backend: false, task: t };
       }
-      throw new Error("generate unavailable");
+      throw e;
     });
   }
 
   function getTask(id) {
-    return req("/tasks/" + encodeURIComponent(id)).then(function (d) { return dataOf(d); })
-      .catch(function () { return window.MOCK ? window.MOCK.getTask(id) : null; });
+    return req("/tasks/" + encodeURIComponent(id), { timeoutMs: 10000 }).then(function (d) { return dataOf(d); })
+      .catch(function (e) { if (mayUseMock(e) && window.MOCK) return window.MOCK.getTask(id); throw e; });
   }
 
   function getVideo(id) {
-    return req("/" + encodeURIComponent(id)).then(function (d) {
+    return req("/" + encodeURIComponent(id), { timeoutMs: 10000, cache: "no-store" }).then(function (d) {
       var v = dataOf(d); if (v) return v;
-      return findMock(id);
-    }).catch(function () { return findMock(id); });
+      if (DEMO_MODE) return findMock(id);
+      throw new Error("视频数据格式不正确");
+    }).catch(function (e) { if (mayUseMock(e)) return findMock(id); throw e; });
   }
 
   // 评论区（真实后端，需登录态带 token）
@@ -77,7 +111,7 @@
     return req("/" + encodeURIComponent(videoId) + "/comments").then(function (d) {
       if (d && d.code === 0 && Array.isArray(d.data)) return d.data;
       return [];
-    }).catch(function () { return []; });
+    }).catch(function (e) { if (mayUseMock(e)) return []; throw e; });
   }
   function postComment(videoId, content) {
     var token = (window.Auth && window.Auth.token && window.Auth.token()) || "";
@@ -88,29 +122,39 @@
     }).then(function (r) { return r.json(); });
   }
 
-  // 场景预设词库；失败回退 MOCK.presets（与 spec 四个预设一致）
+  // 场景预设词库；仅显式演示模式允许回退到本地数据。
   function mockPresets() { return window.MOCK ? window.MOCK.presets : []; }
   function getPresets() {
     return req("/presets").then(function (d) {
       var data = dataOf(d);
-      if (data && data.presets && data.presets.length) return { presets: data.presets };
-      return { presets: mockPresets() };
-    }).catch(function () { return { presets: mockPresets() }; });
+      if (data && Array.isArray(data.presets)) return { presets: data.presets };
+      throw new Error("场景预设数据格式不正确");
+    }).catch(function (e) { if (mayUseMock(e)) return { presets: mockPresets() }; throw e; });
+  }
+  function generationCapability() {
+    return req("/generation-capability", { timeoutMs: 10000 }).then(function (d) {
+      var data = dataOf(d);
+      if (data && typeof data.available === "boolean") return data;
+      throw new Error("生成服务状态数据格式不正确");
+    }).catch(function (e) {
+      if (mayUseMock(e)) return { available: true, demo: true };
+      throw e;
+    });
   }
 
   // 生成：后端返回 {task_id, status}（openapi GenerateAccept），失败回退 MOCK.createGeneration
   // 返回统一形态 { task_id, backend }，供 pages.js 订阅/轮询。
   function createGeneration(payload) {
-    return req("/generate", { method: "POST", body: payload }).then(function (d) {
+    return generationRequest(payload).then(function (d) {
       var data = dataOf(d);
       if (data && data.task_id) return { task_id: data.task_id, backend: true };
       throw new Error("no task_id");
-    }).catch(function () {
-      if (window.MOCK) {
+    }).catch(function (e) {
+      if (mayUseMock(e) && window.MOCK) {
         var t = window.MOCK.createGeneration(payload);
         return { task_id: t.task_id, backend: false };
       }
-      throw new Error("generate unavailable");
+      throw e;
     });
   }
 
@@ -120,7 +164,7 @@
       var data = dataOf(d);
       if (data) return data;
       return mockSuggest(prompt);
-    }).catch(function () { return mockSuggest(prompt); });
+    }).catch(function (e) { if (mayUseMock(e)) return mockSuggest(prompt); throw e; });
   }
   function mockSuggest(prompt) {
     return { references: [], suggested_prompt: prompt || "", strategy: "mock", reason: "前端 mock 模式" };
@@ -129,7 +173,7 @@
   window.API = {
     library: library, feed: feed, generate: generate,
     getTask: getTask, getVideo: getVideo,
-    getPresets: getPresets, createGeneration: createGeneration,
+    getPresets: getPresets, generationCapability: generationCapability, createGeneration: createGeneration,
     suggestReferences: suggestReferences,
     comments: comments, postComment: postComment,
     base: API_BASE,

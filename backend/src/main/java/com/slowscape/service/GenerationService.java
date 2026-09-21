@@ -1,25 +1,34 @@
 package com.slowscape.service;
 
-import com.slowscape.entity.GenerationTaskEntity;
 import com.slowscape.entity.VideoAssetEntity;
 import com.slowscape.model.GenerationTask;
 import com.slowscape.model.VideoAsset;
 import com.slowscape.repo.GenerationTaskRepo;
 import com.slowscape.repo.VideoAssetRepo;
 import com.slowscape.service.provider.VideoProvider;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 @Service
 public class GenerationService {
     private static final Logger log = LoggerFactory.getLogger(GenerationService.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private final ProviderRouter router;
     private final LibraryService library;
@@ -29,23 +38,50 @@ public class GenerationService {
     private final MetricsService metrics;
     private final ConfigService config;
     private final ReferenceSelectorService refSelector;
+    private final GenerationPersistenceService persistence;
+    private final GeneratedMediaStorage mediaStorage;
+    private final MediaCleanupService mediaCleanup;
+    private final boolean mockEnabled;
 
-    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(5);
+    private final ScheduledThreadPoolExecutor scheduler = newScheduler(5);
+    private final ScheduledThreadPoolExecutor watchdog = newScheduler(1);
+    // 下载和上传视频会长时间阻塞，不能占用供应商提交与轮询线程。
+    private final ThreadPoolExecutor archiveExecutor = new ThreadPoolExecutor(2, 2, 0,
+            TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(8), new ThreadPoolExecutor.AbortPolicy());
+
+    private static ScheduledThreadPoolExecutor newScheduler(int threads) {
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(threads);
+        executor.setRemoveOnCancelPolicy(true);
+        return executor;
+    }
 
     public GenerationService(ProviderRouter router, LibraryService library,
                               ImageAnalyzerService imageAnalyzer, GenerationTaskRepo taskRepo,
                               VideoAssetRepo assetRepo,
                               MetricsService metrics, ConfigService config,
-                              ReferenceSelectorService refSelector) {
+                              ReferenceSelectorService refSelector,
+                              GenerationPersistenceService persistence, GeneratedMediaStorage mediaStorage,
+                              MediaCleanupService mediaCleanup,
+                              @Value("${slowscape.mock.enabled:false}") boolean mockEnabled) {
         this.router = router; this.library = library;
         this.imageAnalyzer = imageAnalyzer; this.taskRepo = taskRepo; this.assetRepo = assetRepo;
         this.metrics = metrics;
         this.config = config; this.refSelector = refSelector;
+        this.persistence = persistence;
+        this.mediaStorage = mediaStorage;
+        this.mediaCleanup = mediaCleanup;
+        this.mockEnabled = mockEnabled;
+    }
+
+    public boolean isAvailable(String qualityTier) {
+        return mockEnabled || router.selectProvider(qualityTier) != null;
     }
 
     /** 创建并调度生成任务。自动补全尾帧（仅对需要首尾帧的模型）。 */
-    public GenerationTask createTask(String prompt, int duration, String resolution, String qualityTier,
-                                      String aspectRatio, List<String> references) {
+    public GenerationPersistenceService.CreationResult createTask(String ownerId, String prompt, int duration,
+            String resolution, String qualityTier, String aspectRatio, List<String> references,
+            String idempotencyKey, int maxActive) {
+        String requestHash = requestHash(prompt, duration, resolution, qualityTier, aspectRatio, references);
         String taskId = UUID.randomUUID().toString();
         GenerationTask task = new GenerationTask(taskId, prompt);
         task.setCreated_at(Instant.now().toString());
@@ -75,44 +111,22 @@ public class GenerationService {
         }
 
         // 存 task 到 DB
-        saveTask(task);
+        var result = persistence.createLimited(task, ownerId, idempotencyKey, requestHash, maxActive);
+        if (result.status() != GenerationPersistenceService.CreationStatus.CREATED) return result;
         metrics.recordTaskCreated();
         schedule(task, duration, resolution, qualityTier, aspectRatio, references);
-        return task;
+        return result;
     }
 
-    private void saveTask(GenerationTask task) {
-        GenerationTaskEntity e = new GenerationTaskEntity();
-        e.setTaskId(task.getTask_id());
-        e.setPrompt(task.getPrompt());
-        e.setStatus(task.getStatus());
-        e.setProvider(task.getProvider());
-        e.setProviderTaskId(task.getProvider_task_id());
-        e.setErrorCode(task.getError() != null ? task.getError().getCode() : null);
-        e.setErrorMessage(task.getError() != null ? task.getError().getMessage() : null);
-        e.setCreatedAt(task.getCreated_at());
-        e.setUpdatedAt(task.getUpdated_at());
-        taskRepo.save(e);
-    }
-
-    private void updateTaskStatus(GenerationTask task) {
-        taskRepo.findById(task.getTask_id()).ifPresent(e -> {
-            e.setStatus(task.getStatus());
-            e.setProvider(task.getProvider());
-            e.setProviderTaskId(task.getProvider_task_id());
-            e.setErrorCode(task.getError() != null ? task.getError().getCode() : null);
-            e.setErrorMessage(task.getError() != null ? task.getError().getMessage() : null);
-            e.setUpdatedAt(task.getUpdated_at());
-            taskRepo.save(e);
-        });
-    }
-
-    private void addToFeed(VideoAsset asset, GenerationTask task) {
-        assetRepo.save(VideoAssetEntity.fromModel(asset));
-        taskRepo.findById(task.getTask_id()).ifPresent(e -> {
-            e.setAssetVideoId(asset.getVideo_id());
-            taskRepo.save(e);
-        });
+    private static String requestHash(String prompt, int duration, String resolution, String qualityTier,
+                                      String aspectRatio, List<String> references) {
+        try {
+            byte[] canonical = JSON.writeValueAsBytes(List.of(prompt, duration, resolution, qualityTier,
+                    aspectRatio, references == null ? List.of() : references));
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(canonical));
+        } catch (JsonProcessingException | NoSuchAlgorithmException e) {
+            throw new IllegalStateException("无法计算生成请求指纹", e);
+        }
     }
 
     private void schedule(GenerationTask task, int duration, String resolution,
@@ -120,23 +134,28 @@ public class GenerationService {
         VideoProvider provider = router.selectProvider(qualityTier);
         if (provider != null && provider.isConfigured()) {
             runProvider(provider, task, duration, resolution, aspectRatio, references);
-        } else {
+        } else if (mockEnabled) {
             scheduleMock(task, duration, resolution, references);
+        } else {
+            failTask(task, "PROVIDER_UNAVAILABLE", "当前没有可用的视频生成服务");
         }
     }
 
     private void scheduleMock(GenerationTask task, int duration, String resolution, List<String> references) {
         scheduler.schedule(() -> {
-            if (isTerminal(task)) return;
+            if (isTerminalInDb(task.getTask_id())) return;
             task.setStatus("processing"); task.setUpdated_at(Instant.now().toString());
-            updateTaskStatus(task);
+            if (!persistence.markProcessing(task)) return;
             scheduler.schedule(() -> {
-                if (isTerminal(task)) return;
+                if (isTerminalInDb(task.getTask_id())) return;
                 VideoAsset mock = buildMockAsset(task, duration, resolution, references);
-                addToFeed(mock, task);
-                task.setAsset(mock); task.setStatus("succeeded");
-                task.setUpdated_at(Instant.now().toString()); updateTaskStatus(task);
-                metrics.recordTaskSucceeded();
+                task.setStatus("succeeded");
+                task.setUpdated_at(Instant.now().toString());
+                if (persistence.complete(task, mock)) {
+                    task.setAsset(mock);
+                    metrics.recordTaskMocked();
+                    metrics.recordTaskSucceeded();
+                }
             }, 3000, TimeUnit.MILLISECONDS);
         }, 1500, TimeUnit.MILLISECONDS);
     }
@@ -148,52 +167,79 @@ public class GenerationService {
                 String providerTaskId = provider.submit(task.getPrompt(), references,
                         String.valueOf(duration), resolution, aspectRatio);
                 task.setProvider(provider.name()); task.setProvider_task_id(providerTaskId);
-                task.setStatus("processing"); task.setUpdated_at(Instant.now().toString()); updateTaskStatus(task);
+                task.setStatus("processing"); task.setUpdated_at(Instant.now().toString());
+                if (!persistence.markProcessing(task)) return;
 
                 long pollInterval = provider.getPollInterval();
                 long pollTimeout = provider.getPollTimeout();
                 long startedAt = System.currentTimeMillis();
 
-                ScheduledFuture<?>[] handle = new ScheduledFuture<?>[1];
-                handle[0] = scheduler.scheduleAtFixedRate(() -> {
+                AtomicReference<ScheduledFuture<?>> pollHandleRef = new AtomicReference<>();
+                AtomicReference<ScheduledFuture<?>> watchdogHandleRef = new AtomicReference<>();
+                AtomicBoolean stopped = new AtomicBoolean();
+                Runnable stopPolling = () -> {
+                    stopped.set(true);
+                    cancelPoll(pollHandleRef.get());
+                    cancelPoll(watchdogHandleRef.get());
+                };
+                ScheduledFuture<?> pollHandle = scheduler.scheduleAtFixedRate(() -> {
                     try {
-                        if (isTerminal(task)) { cancelPoll(handle[0]); return; }
+                        if (isTerminalInDb(task.getTask_id())) { stopPolling.run(); return; }
                         if (System.currentTimeMillis() - startedAt > pollTimeout) {
                             fallbackToMock(task, duration, resolution, references, provider.name() + " 超时");
-                            cancelPoll(handle[0]);
+                            stopPolling.run();
                             return;
                         }
                         VideoProvider.PollResult pr = provider.poll(providerTaskId);
                         if ("succeeded".equals(pr.status)) {
                             if (pr.videoUrl == null || pr.videoUrl.isBlank()) {
                                 fallbackToMock(task, duration, resolution, references, provider.name() + " 无视频 URL");
-                                cancelPoll(handle[0]);
+                                stopPolling.run();
                                 return;
                             }
-                            VideoAsset asset = buildAssetFromProvider(task, duration, resolution, references, pr.videoUrl, provider.name());
-                            addToFeed(asset, task);
-                            task.setAsset(asset); task.setStatus("succeeded");
-                            task.setUpdated_at(Instant.now().toString()); updateTaskStatus(task);
-                            metrics.recordTaskSucceeded();
-                            cancelPoll(handle[0]);
+                            // 供应商已完成，停止其轮询计时；归档有独立的完成期限。
+                            stopPolling.run();
+                            ScheduledFuture<?> archiveTimeout = watchdog.schedule(() ->
+                                    failTask(task, "MEDIA_ARCHIVE_TIMEOUT", "视频归档超时，请稍后重试"),
+                                    5, TimeUnit.MINUTES);
+                            try {
+                                String videoUrl = pr.videoUrl;
+                                archiveExecutor.execute(() -> archiveProviderVideo(task, duration, resolution,
+                                        references, provider.name(), videoUrl, archiveTimeout));
+                            } catch (RejectedExecutionException e) {
+                                cancelPoll(archiveTimeout);
+                                failTask(task, "MEDIA_ARCHIVE_BUSY", "视频归档繁忙，请稍后重试");
+                            }
+                            return;
                         } else if ("failed".equals(pr.status)) {
                             fallbackToMock(task, duration, resolution, references, provider.name() + " 任务失败");
-                            cancelPoll(handle[0]);
+                            stopPolling.run();
                         }
-                    } catch (Exception e) { log.warn("[generation] poll error: {}", e.getMessage()); }
+                    } catch (VideoProvider.ProviderBusinessException e) {
+                        log.warn("[generation] 供应商轮询业务错误 [{}]: {}", e.getProviderCode(), e.getMessage());
+                        failTask(task, "PROVIDER_BUSINESS_ERROR", e.getMessage());
+                        stopPolling.run();
+                    } catch (Exception e) {
+                        // 网络抖动和 5xx 保持可重试，由供应商超时和独立 watchdog 最终收敛。
+                        log.warn("[generation] 供应商轮询暂时失败，将重试: {}", e.getMessage());
+                    }
                 }, 0, pollInterval, TimeUnit.MILLISECONDS);
-
-                final ScheduledFuture<?> hf = handle[0];
-                scheduler.schedule(() -> { if (hf != null && !hf.isDone()) hf.cancel(false); }, pollTimeout + 1000, TimeUnit.MILLISECONDS);
-            } catch (RuntimeException e) {
-                String msg = e.getMessage() != null ? e.getMessage() : "";
-                if (msg.contains("业务错误")) {
-                    log.warn("[generation] 业务错误: {}", msg);
-                    failTask(task, "PROVIDER_BUSINESS_ERROR", msg);
-                } else {
-                    log.warn("[generation] 提交失败: {}", msg);
-                    fallbackToMock(task, duration, resolution, references, provider.name() + " 提交失败");
-                }
+                pollHandleRef.set(pollHandle);
+                if (stopped.get()) cancelPoll(pollHandle);
+                ScheduledFuture<?> watchdogHandle = watchdog.schedule(() -> {
+                    try {
+                        if (!isTerminalInDb(task.getTask_id()))
+                            fallbackToMock(task, duration, resolution, references, provider.name() + " 超时");
+                        if (isTerminalInDb(task.getTask_id())) stopPolling.run();
+                    } catch (Exception e) {
+                        log.warn("[generation] watchdog error: {}", e.getMessage());
+                    }
+                }, pollTimeout, TimeUnit.MILLISECONDS);
+                watchdogHandleRef.set(watchdogHandle);
+                if (stopped.get()) cancelPoll(watchdogHandle);
+            } catch (VideoProvider.ProviderBusinessException e) {
+                log.warn("[generation] 供应商业务错误 [{}]: {}", e.getProviderCode(), e.getMessage());
+                failTask(task, "PROVIDER_BUSINESS_ERROR", e.getMessage());
             } catch (Exception e) {
                 log.warn("[generation] 提交失败: {}", e.getMessage());
                 fallbackToMock(task, duration, resolution, references, provider.name() + " 提交失败");
@@ -201,22 +247,57 @@ public class GenerationService {
         });
     }
 
+    private void archiveProviderVideo(GenerationTask task, int duration, String resolution,
+                                      List<String> references, String providerName, String videoUrl,
+                                      ScheduledFuture<?> archiveTimeout) {
+        try {
+            if (isTerminalInDb(task.getTask_id())) return;
+            VideoAsset asset = buildAssetFromProvider(task, duration, resolution, references, providerName);
+            String stored = mediaStorage.archive(asset.getVideo_id(), videoUrl);
+            asset.setPreview(stored);
+            asset.setMaster(stored);
+            task.setStatus("succeeded");
+            task.setUpdated_at(Instant.now().toString());
+            boolean completed = false;
+            try {
+                completed = persistence.complete(task, asset);
+                if (completed) {
+                    task.setAsset(asset);
+                    metrics.recordTaskSucceeded();
+                }
+            } finally {
+                if (!completed) mediaStorage.delete(stored);
+            }
+        } catch (Exception e) {
+            log.warn("[generation] 视频归档失败: {}", e.getMessage());
+            failTask(task, "MEDIA_ARCHIVE_FAILED", "视频归档失败，请稍后重试");
+        } finally {
+            cancelPoll(archiveTimeout);
+        }
+    }
+
     // ---- fallback / fail ----
     private void fallbackToMock(GenerationTask task, int duration, String resolution, List<String> references, String reason) {
-        if (isTerminal(task)) return;
-        log.warn("[generation] 回退 Mock: {}", reason);
-        metrics.recordTaskMocked();
+        if (isTerminalInDb(task.getTask_id())) return;
+        if (!mockEnabled) {
+            failTask(task, "PROVIDER_FAILED", reason);
+            return;
+        }
+        log.warn("[generation] 开发演示回退 Mock: {}", reason);
         VideoAsset mock = buildMockAsset(task, duration, resolution, references);
-        addToFeed(mock, task);
-        task.setAsset(mock); task.setStatus("succeeded"); task.setUpdated_at(Instant.now().toString());
-        updateTaskStatus(task);
+        task.setStatus("succeeded"); task.setUpdated_at(Instant.now().toString());
+        if (persistence.complete(task, mock)) {
+            task.setAsset(mock);
+            metrics.recordTaskMocked();
+            metrics.recordTaskSucceeded();
+        }
     }
 
     private void failTask(GenerationTask task, String code, String message) {
-        if (isTerminal(task)) return;
-        metrics.recordTaskFailed();
+        if (isTerminalInDb(task.getTask_id())) return;
         task.setStatus("failed"); task.setError(new GenerationTask.TaskError(code, message));
-        task.setUpdated_at(Instant.now().toString()); updateTaskStatus(task);
+        task.setUpdated_at(Instant.now().toString());
+        if (persistence.markFailed(task)) metrics.recordTaskFailed();
     }
 
     // ---- asset builders ----
@@ -229,12 +310,12 @@ public class GenerationService {
         if (title.isBlank()) title = "AI 渐变风景 #" + (assetRepo.countBySource("wan") + 1);
         a.setTitle(title);
         a.setCreated_at(Instant.now().toString());
-        a.setSource(null);
+        a.setSource("mock");
         return a;
     }
 
     private VideoAsset buildAssetFromProvider(GenerationTask task, int duration, String resolution,
-                                                List<String> references, String videoUrl, String providerName) {
+                                                List<String> references, String providerName) {
         String title = "";
         String raw = task.getPrompt() != null ? task.getPrompt().trim() : "";
         if (!raw.isBlank()) {
@@ -245,8 +326,11 @@ public class GenerationService {
         VideoAsset a = new VideoAsset();
         a.setVideo_id(UUID.randomUUID().toString());
         a.setTitle(title);
-        a.setPoster(references != null && !references.isEmpty() ? references.get(0) : videoUrl);
-        a.setPreview(videoUrl); a.setMaster(videoUrl);
+        if (references != null && !references.isEmpty()) a.setPoster(references.get(0));
+        else {
+            VideoAsset fallback = library.pickByScene(null);
+            if (fallback != null) a.setPoster(fallback.getPoster());
+        }
         a.setDuration(duration > 0 ? duration : 5);
         a.setWidth(1920); a.setHeight(1080);
         a.setResolution(resolution != null ? resolution : "1080p");
@@ -267,29 +351,22 @@ public class GenerationService {
     }
 
     // ---- query ----
-    public GenerationTask getTask(String taskId) {
-        return taskRepo.findById(taskId).map(e -> {
-            GenerationTask t = new GenerationTask(e.getTaskId(), e.getPrompt());
-            t.setStatus(e.getStatus());
-            t.setProvider(e.getProvider());
-            t.setProvider_task_id(e.getProviderTaskId());
-            t.setCreated_at(e.getCreatedAt());
-            t.setUpdated_at(e.getUpdatedAt());
-            if (e.getErrorCode() != null) t.setError(new GenerationTask.TaskError(e.getErrorCode(), e.getErrorMessage()));
+    public GenerationTask getTask(String taskId, String ownerId) {
+        return taskRepo.findByTaskIdAndOwnerId(taskId, ownerId).map(e -> {
+            GenerationTask t = e.toModel();
             if (e.getAssetVideoId() != null) {
-                assetRepo.findById(e.getAssetVideoId()).ifPresent(ae -> t.setAsset(ae.toModel()));
+                assetRepo.findById(e.getAssetVideoId()).ifPresent(ae -> t.setAsset(playable(ae.toModel())));
             }
             return t;
         }).orElse(null);
     }
 
-    public GenerationTask cancelTask(String taskId) {
-        GenerationTask t = getTask(taskId);
+    public GenerationTask cancelTask(String taskId, String ownerId) {
+        GenerationTask t = getTask(taskId, ownerId);
         if (t == null) return null;
         if (!List.of("queued", "processing").contains(t.getStatus())) return t;
-        t.setStatus("cancelled"); t.setUpdated_at(Instant.now().toString());
-        updateTaskStatus(t);
-        return t;
+        persistence.cancel(taskId, ownerId, Instant.now().toString());
+        return getTask(taskId, ownerId);
     }
 
     /** 预览 r2v 自动选图结果（供前端在生成前展示 AI 将使用的起止参考图）。 */
@@ -297,36 +374,79 @@ public class GenerationService {
         return refSelector.preview(prompt);
     }
 
-    public VideoAsset getVideo(String videoId) {
-        return assetRepo.findById(videoId).map(VideoAssetEntity::toModel).orElse(null);
+    public VideoAsset getVideo(String videoId, String ownerId) {
+        return assetRepo.findById(videoId)
+                .filter(e -> "library".equals(e.getSource()) || Objects.equals(ownerId, e.getOwnerId()))
+                .map(VideoAssetEntity::toModel).map(this::playable).orElse(null);
     }
 
-    @Transactional
-    public VideoAsset removeFromFeed(String videoId) {
-        return assetRepo.findById(videoId).map(e -> {
-            assetRepo.delete(e);
-            return e.toModel();
-        }).orElse(null);
+    public VideoAsset removeFromFeed(String videoId, String ownerId) {
+        VideoAsset removed = persistence.removeGeneratedAsset(videoId, ownerId);
+        if (removed != null && removed.getMaster() != null && removed.getMaster().startsWith("s3://"))
+            mediaCleanup.cleanNow(videoId);
+        return removed;
     }
 
-    public Map<String, Object> listFeed(int page, int limit) {
-        var pageable = org.springframework.data.domain.PageRequest.of(page - 1, limit,
+    public Map<String, Object> listFeed(String ownerId, int page, int limit) {
+        int safePage = Math.max(1, page);
+        int safeLimit = Math.min(100, Math.max(1, limit));
+        var pageable = org.springframework.data.domain.PageRequest.of(safePage - 1, safeLimit,
                 org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "createdAt"));
-        var pg = assetRepo.findAll(pageable);
-        List<VideoAsset> items = pg.getContent().stream().map(VideoAssetEntity::toModel).collect(Collectors.toList());
+        var pg = assetRepo.findByOwnerId(ownerId, pageable);
+        List<VideoAsset> items = pg.getContent().stream().map(VideoAssetEntity::toModel)
+                .map(this::playable).collect(Collectors.toList());
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("items", items); r.put("total", pg.getTotalElements());
-        r.put("page", page); r.put("limit", limit);
+        r.put("page", safePage); r.put("limit", safeLimit);
         r.put("has_more", pg.hasNext());
         return r;
     }
 
-    public int activeCount() {
-        return (int) taskRepo.countByStatusIn(List.of("queued", "processing"));
+    public int activeCount(String ownerId) {
+        return (int) taskRepo.countByOwnerIdAndStatusIn(ownerId, List.of("queued", "processing"));
     }
 
-    private boolean isTerminal(GenerationTask t) {
-        return List.of("succeeded", "failed", "cancelled").contains(t.getStatus());
+    private VideoAsset playable(VideoAsset asset) {
+        asset.setPreview(mediaStorage.playbackUrl(asset.getPreview()));
+        asset.setMaster(mediaStorage.playbackUrl(asset.getMaster()));
+        return asset;
+    }
+
+    private boolean isTerminalInDb(String taskId) {
+        return taskRepo.findById(taskId).map(e -> isTerminalStatus(e.getStatus())).orElse(true);
+    }
+
+    private static boolean isTerminalStatus(String status) {
+        return status != null && List.of("succeeded", "failed", "cancelled").contains(status);
+    }
+
+    /** 仅清理租约已过期的任务；其他实例仍在续租的任务不能误判为失败。 */
+    @EventListener(ApplicationReadyEvent.class)
+    public void startLeaseMaintenance() {
+        reapExpiredTasks();
+        watchdog.scheduleWithFixedDelay(() -> {
+            try { persistence.renewOwnLeases(); }
+            catch (Exception e) { log.warn("[generation] 任务租约续期失败: {}", e.getMessage()); }
+        }, 30, 30, TimeUnit.SECONDS);
+        watchdog.scheduleWithFixedDelay(this::reapExpiredTasks, 60, 60, TimeUnit.SECONDS);
+    }
+
+    private void reapExpiredTasks() {
+        try {
+            int interrupted = persistence.failExpiredTasks();
+            if (interrupted > 0) log.warn("[generation] 已将 {} 个租约过期任务标记为失败", interrupted);
+        } catch (Exception e) {
+            log.warn("[generation] 清理过期任务失败: {}", e.getMessage());
+        }
+    }
+
+    @PreDestroy
+    public void shutdownScheduler() {
+        scheduler.shutdownNow();
+        watchdog.shutdownNow();
+        archiveExecutor.shutdownNow();
+        try { persistence.failOwnTasks(); }
+        catch (Exception e) { log.warn("[generation] 关闭时清理本实例任务失败: {}", e.getMessage()); }
     }
 
     /** 取消轮询调度，避免任务已终态后仍持续空转至超时。 */

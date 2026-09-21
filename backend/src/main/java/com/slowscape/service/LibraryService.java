@@ -39,7 +39,7 @@ public class LibraryService {
         seed("1013", "海面初阳，浪很轻", List.of("still_lake", "lake", "calm"),          List.of("湖泊","日出","水面","宁静","倒影"),      15, "1080p");
         seed("570",  "雨后的针叶林",   List.of("autumn_grove", "forest", "autumn"),       List.of("针叶林","秋天","雨后","湿润","绿色"),    10, "720p");
         seed("3317", "雪落山脊",       List.of("starry_night", "night", "calm"),         List.of("星空","山脊","雪地","夜晚","宁静"),      12, "1080p");
-        seed("513",  "风过整片草甸",   List.of("foggy_mountain", "mountain", "mist"),    List.of("山脉","草甸","风","开阔","绿色"),        15, "1080p");
+        seed("513",  "篝火旁的热饮",   List.of("free", "campfire", "people"),        List.of("篝火","热饮","露营","傍晚","人物"),       20, "1080p");
         // 异步 VL 分析
         asyncDeepAnalyze();
     }
@@ -130,7 +130,7 @@ public class LibraryService {
     }
 
     public VideoAsset getByPoster(String posterUrl) {
-        return repo.findTop1ByPoster(posterUrl).map(VideoAssetEntity::toModel).orElse(null);
+        return repo.findTop1ByPosterAndSource(posterUrl, "library").map(VideoAssetEntity::toModel).orElse(null);
     }
 
     public VideoAsset pickByScene(String stylePreset) {

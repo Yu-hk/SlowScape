@@ -23,7 +23,8 @@ public class HailuoProvider implements VideoProvider {
     }
 
     @Override public String name() { return "hailuo"; }
-    @Override public boolean isConfigured() { return apiKey != null && !apiKey.isBlank(); }
+    /** 适配器尚未实现，不能仅因配置了 key 就被路由选中。 */
+    @Override public boolean isConfigured() { return false; }
 
     @Override
     public String submit(String prompt, List<String> references, String duration, String resolution, String aspectRatio) {

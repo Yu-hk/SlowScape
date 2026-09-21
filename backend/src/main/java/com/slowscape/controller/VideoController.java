@@ -7,96 +7,109 @@ import com.slowscape.repo.CommentRepo;
 import com.slowscape.service.AuthService;
 import com.slowscape.service.GenerationService;
 import com.slowscape.service.LibraryService;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.Instant;
 import java.util.*;
 
-/** 视频查询 + 单条删除。 */
+/** 视频查询、用户生成历史与评论。 */
 @RestController
 @RequestMapping("/api/v1/videos")
 public class VideoController {
-
     private final LibraryService library;
     private final GenerationService generation;
     private final CommentRepo commentRepo;
-    private final AuthService auth;
 
-    public VideoController(LibraryService library, GenerationService generation, CommentRepo commentRepo, AuthService auth) {
+    public VideoController(LibraryService library, GenerationService generation, CommentRepo commentRepo) {
         this.library = library;
         this.generation = generation;
         this.commentRepo = commentRepo;
-        this.auth = auth;
     }
 
     @GetMapping("/library")
-    public ApiResponse<Map<String, Object>> library(
+    public ResponseEntity<ApiResponse<Map<String, Object>>> library(
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int limit,
             @RequestParam(required = false) String scene,
             @RequestParam(defaultValue = "recent") String sort) {
-        return ApiResponse.ok(library.list(page, limit, scene, sort));
+        return ResponseEntity.ok(ApiResponse.ok(library.list(page, Math.min(100, limit), scene, sort)));
     }
 
     @GetMapping("/feed")
-    public ApiResponse<Map<String, Object>> feed(
+    public ResponseEntity<ApiResponse<Map<String, Object>>> feed(
             @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "20") int limit) {
-        return ApiResponse.ok(generation.listFeed(page, limit));
+            @RequestParam(defaultValue = "20") int limit,
+            @AuthenticationPrincipal AuthService.UserProfile profile) {
+        return ResponseEntity.ok(ApiResponse.ok(generation.listFeed(profile.id(), page, limit)));
     }
 
     @GetMapping("/{videoId}")
-    public ApiResponse<VideoAsset> getVideo(@PathVariable String videoId) {
-        VideoAsset a = generation.getVideo(videoId);
-        if (a == null) return ApiResponse.fail(4040, "视频不存在");
-        return ApiResponse.ok(a);
+    public ResponseEntity<ApiResponse<VideoAsset>> getVideo(
+            @PathVariable String videoId,
+            @AuthenticationPrincipal AuthService.UserProfile profile) {
+        VideoAsset asset = generation.getVideo(videoId, profile.id());
+        if (asset == null) return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.fail(4040, "视频不存在"));
+        return ResponseEntity.ok(ApiResponse.ok(asset));
     }
 
     @DeleteMapping("/{videoId}")
-    public ApiResponse<Map<String, Object>> deleteVideo(@PathVariable String videoId) {
-        VideoAsset removed = generation.removeFromFeed(videoId);
-        if (removed == null) return ApiResponse.fail(4040, "视频不在生成历史中");
-        return ApiResponse.ok(Map.of("video_id", videoId, "removed", true));
+    public ResponseEntity<ApiResponse<Map<String, Object>>> deleteVideo(
+            @PathVariable String videoId,
+            @AuthenticationPrincipal AuthService.UserProfile profile) {
+        VideoAsset removed = generation.removeFromFeed(videoId, profile.id());
+        if (removed == null) return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.fail(4040, "视频不存在或无权删除"));
+        return ResponseEntity.ok(ApiResponse.ok(Map.of("video_id", videoId, "removed", true)));
     }
 
     @GetMapping("/{videoId}/comments")
-    public ApiResponse<List<Map<String, Object>>> listComments(@PathVariable String videoId) {
-        List<CommentEntity> list = commentRepo.findByVideoIdOrderByCreatedAtAsc(videoId);
-        List<Map<String, Object>> data = list.stream().map(c -> {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", c.getId());
-            m.put("video_id", c.getVideoId());
-            m.put("user_id", c.getUserId());
-            m.put("username", c.getUsername());
-            m.put("content", c.getContent());
-            m.put("created_at", c.getCreatedAt());
-            return m;
+    public ResponseEntity<ApiResponse<List<Map<String, Object>>>> listComments(
+            @PathVariable String videoId,
+            @AuthenticationPrincipal AuthService.UserProfile profile) {
+        String ownerId = profile != null ? profile.id() : null;
+        if (generation.getVideo(videoId, ownerId) == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.fail(4040, "视频不存在"));
+        }
+        List<Map<String, Object>> data = commentRepo.findByVideoIdOrderByCreatedAtAsc(videoId).stream().map(c -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", c.getId());
+            item.put("video_id", c.getVideoId());
+            item.put("user_id", c.getUserId());
+            item.put("username", c.getUsername());
+            item.put("content", c.getContent());
+            item.put("created_at", c.getCreatedAt());
+            return item;
         }).toList();
-        return ApiResponse.ok(data);
+        return ResponseEntity.ok(ApiResponse.ok(data));
     }
 
     @PostMapping("/{videoId}/comments")
-    public ApiResponse<Map<String, Object>> addComment(
+    public ResponseEntity<ApiResponse<Map<String, Object>>> addComment(
             @PathVariable String videoId,
             @RequestBody Map<String, String> body,
-            @RequestHeader(value = "Authorization", required = false) String authHeader) {
-        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-            return ApiResponse.fail(4010, "请先登录后再评论");
+            @AuthenticationPrincipal AuthService.UserProfile profile) {
+        if (generation.getVideo(videoId, profile.id()) == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.fail(4040, "视频不存在"));
         }
-        AuthService.UserProfile profile = auth.verifyToken(authHeader.substring(7));
-        if (profile == null) return ApiResponse.fail(4010, "登录已过期，请重新登录");
         String content = body.get("content");
-        if (content == null || content.trim().length() == 0) return ApiResponse.fail(4001, "评论内容不能为空");
-        if (content.length() > 500) return ApiResponse.fail(4002, "评论不能超过 500 字");
-        CommentEntity c = new CommentEntity(videoId, profile.id(), profile.username(), content.trim(), Instant.now().toString());
-        commentRepo.save(c);
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("id", c.getId());
-        m.put("video_id", videoId);
-        m.put("user_id", profile.id());
-        m.put("username", profile.username());
-        m.put("content", c.getContent());
-        m.put("created_at", c.getCreatedAt());
-        return ApiResponse.ok(m);
+        if (content == null || content.trim().isEmpty()) {
+            return ResponseEntity.badRequest().body(ApiResponse.fail(4001, "评论内容不能为空"));
+        }
+        if (content.length() > 500) {
+            return ResponseEntity.badRequest().body(ApiResponse.fail(4002, "评论不能超过 500 字"));
+        }
+        CommentEntity comment = new CommentEntity(videoId, profile.id(), profile.username(),
+                content.trim(), Instant.now().toString());
+        commentRepo.save(comment);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("id", comment.getId());
+        result.put("video_id", videoId);
+        result.put("user_id", profile.id());
+        result.put("username", profile.username());
+        result.put("content", comment.getContent());
+        result.put("created_at", comment.getCreatedAt());
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(result));
     }
 }

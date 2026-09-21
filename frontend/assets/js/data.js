@@ -44,7 +44,7 @@
     asset("3317", "snowy_pine",   "雪落山脊"),
     asset("3335", "snowy_pine",   "静夜的雪原"),
     asset("1173", "misty_wheat",  "晨雾里的麦田"),
-    asset("513",  "misty_wheat",  "风过整片草甸")
+    asset("513",  "free",         "篝火旁的热饮", { duration: 20 })
   ];
 
   // ---- 场景预设词库（生成页 chip，与 spec 名称一致） ----
@@ -56,13 +56,29 @@
   ];
 
   // ---- 本地持久化：收藏 + 生成历史 ----
-  var LS_FAV = "slowscape.favorites";
-  var LS_FEED = "slowscape.feed";
+  function storedAccountId() {
+    try {
+      var user = JSON.parse(localStorage.getItem("slowscape.user") || "null");
+      return user && user.id ? String(user.id) : null;
+    } catch (e) { return null; }
+  }
+  var accountId = storedAccountId();
+  function userKey(name) { return accountId ? "slowscape.user." + encodeURIComponent(accountId) + "." + name : null; }
   function load(key, def) { try { return JSON.parse(localStorage.getItem(key)) || def; } catch (e) { return def; } }
-  function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
+  function save(key, val) { if (!key) return; try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
 
-  var favorites = load(LS_FAV, []);   // [video_id]
-  var feed = load(LS_FEED, []);       // [VideoAsset] 用户生成历史
+  var favorites = accountId ? load(userKey("favorites"), []) : []; // [video_id]
+  var feed = accountId ? load(userKey("feed"), []) : [];             // [VideoAsset]
+  function setAccount(user) {
+    var nextId = user && user.id ? String(user.id) : null;
+    if (nextId === accountId) return;
+    accountId = nextId;
+    favorites = accountId ? load(userKey("favorites"), []) : [];
+    feed = accountId ? load(userKey("feed"), []) : [];
+    tasks = {};
+    listeners = {};
+    anyListeners.forEach(function (cb) { try { cb(null); } catch (e) {} });
+  }
 
   function isFavorite(id) { return favorites.indexOf(id) >= 0; }
   function toggleFavorite(a) {
@@ -71,9 +87,9 @@
     else {
       favorites.push(a.video_id);
       var inFeed = feed.some(function (x) { return x.video_id === a.video_id; });
-      if (!inFeed) { feed.unshift(a); save(LS_FEED, feed); }
+      if (!inFeed) { feed.unshift(a); save(userKey("feed"), feed); }
     }
-    save(LS_FAV, favorites);
+    save(userKey("favorites"), favorites);
     return isFavorite(a.video_id);
   }
   function favoriteAssets() {
@@ -86,14 +102,16 @@
   // 后端生成成功后注入 SPA 视图（首页流 / 我的风景库），与 MOCK 路径一致
   function pushGenerated(a) {
     if (!a || !a.video_id) return;
-    if (feed.indexOf(a.video_id) < 0) { feed.unshift(a); save(LS_FEED, feed); }
+    var index = feed.findIndex(function (item) { return item.video_id === a.video_id; });
+    if (index >= 0) feed.splice(index, 1);
+    feed.unshift(a); save(userKey("feed"), feed);
   }
   // 把 localStorage 中"后端没有"的过期项清掉，防旧会话/旧后端的孤儿视频污染前端视图
   // 但保留被收藏的资产（其 id 可能来自素材库而非生成历史，不应被当作孤儿清除）
   function removeStaleFeed(backendIds) {
     var before = feed.length;
     feed = feed.filter(function (a) { return !!backendIds[a.video_id] || favorites.indexOf(a.video_id) >= 0; });
-    if (feed.length !== before) save(LS_FEED, feed);
+    if (feed.length !== before) save(userKey("feed"), feed);
     return before - feed.length;
   }
 
@@ -135,6 +153,7 @@
 
   function createGeneration(req) {
     var id = "task-" + Math.random().toString(36).slice(2, 10);
+    var taskAccountId = accountId;
     var sceneKey = req.style_preset && req.style_preset !== "free" ? req.style_preset : pickSceneFromPrompt(req.prompt);
     var t = {
       task_id: id, status: "queued", prompt: req.prompt, stage: null,
@@ -146,8 +165,9 @@
     setTimeout(function () { setTask(id, { status: "processing", stage: "上色" }); }, 3600);
     setTimeout(function () { setTask(id, { status: "processing", stage: "起风" }); }, 6200);
     setTimeout(function () {
+      if (accountId !== taskAccountId || !tasks[id]) return;
       var a = buildGeneratedAsset(req, sceneKey);
-      feed.unshift(a); save(LS_FEED, feed);
+      feed.unshift(a); save(userKey("feed"), feed);
       setTask(id, { status: "succeeded", stage: "完成", asset: a });
     }, 9000);
     return t;
@@ -181,6 +201,8 @@
     getTask: getTask,
     subscribe: subscribe,
     onAnyTask: onAnyTask,
-    hasActiveTask: hasActiveTask
+    hasActiveTask: hasActiveTask,
+    setAccount: setAccount,
+    userKey: userKey
   };
 })();

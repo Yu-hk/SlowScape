@@ -5,6 +5,8 @@ import com.slowscape.service.AuthService;
 import com.slowscape.service.ConfigService;
 import com.slowscape.service.MetricsService;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 
 import java.util.Map;
 
@@ -26,45 +28,45 @@ public class AdminController {
         this.metricsService = metricsService;
     }
 
-    /** 管理员登录（账号/密码由 ADMIN_USERNAME / ADMIN_PASSWORD 环境变量决定，默认 admin / admin123） */
+    /** 管理员登录（种子账号仅在配置 ADMIN_PASSWORD 后创建）。 */
     @PostMapping("/login")
-    public ApiResponse<?> login(@RequestBody Map<String, String> body) {
+    public ResponseEntity<ApiResponse<?>> login(@RequestBody Map<String, String> body) {
         String login = body.getOrDefault("username", "");
         String password = body.getOrDefault("password", "");
         var profile = authService.login(login, password);
         if (profile == null || !profile.isAdmin())
-            return ApiResponse.fail(4011, "管理员账号或密码错误");
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResponse.fail(4011, "管理员账号或密码错误"));
         String token = authService.createToken(profile);
-        return ApiResponse.ok(Map.of("token", token, "username", profile.username()));
+        return ResponseEntity.ok(ApiResponse.ok(Map.of("token", token, "username", profile.username())));
     }
 
     /** 获取全部配置（需 admin token） */
     @GetMapping("/config")
-    public ApiResponse<?> listConfig(@RequestHeader("Authorization") String auth) {
+    public ResponseEntity<ApiResponse<?>> listConfig(@RequestHeader("Authorization") String auth) {
         var profile = verifyAdmin(auth);
-        if (profile == null) return ApiResponse.fail(4011, "未授权");
-        return ApiResponse.ok(configService.all());
+        if (profile == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResponse.fail(4011, "未授权"));
+        return ResponseEntity.ok(ApiResponse.ok(configService.all()));
     }
 
     /** 更新配置（需 admin token） */
     @PutMapping("/config/{key}")
-    public ApiResponse<?> setConfig(@RequestHeader("Authorization") String auth,
+    public ResponseEntity<ApiResponse<?>> setConfig(@RequestHeader("Authorization") String auth,
                                      @PathVariable String key,
                                      @RequestBody Map<String, String> body) {
         var profile = verifyAdmin(auth);
-        if (profile == null) return ApiResponse.fail(4011, "未授权");
+        if (profile == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResponse.fail(4011, "未授权"));
         String value = body.get("value");
-        if (value == null || value.isBlank()) return ApiResponse.fail(4001, "value 不能为空");
+        if (value == null || value.isBlank()) return ResponseEntity.badRequest().body(ApiResponse.fail(4001, "value 不能为空"));
         configService.set(key, value);
-        return ApiResponse.ok(value);
+        return ResponseEntity.ok(ApiResponse.ok(value));
     }
 
     /** 获取监控指标（需 admin token） */
     @GetMapping("/metrics")
-    public ApiResponse<?> metrics(@RequestHeader("Authorization") String auth) {
+    public ResponseEntity<ApiResponse<?>> metrics(@RequestHeader("Authorization") String auth) {
         var profile = verifyAdmin(auth);
-        if (profile == null) return ApiResponse.fail(4011, "未授权");
-        return ApiResponse.ok(metricsService.snapshot());
+        if (profile == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResponse.fail(4011, "未授权"));
+        return ResponseEntity.ok(ApiResponse.ok(metricsService.snapshot()));
     }
 
     private AuthService.UserProfile verifyAdmin(String authHeader) {

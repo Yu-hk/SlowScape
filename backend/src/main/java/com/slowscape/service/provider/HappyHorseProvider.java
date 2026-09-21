@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.net.URI;
+import java.io.IOException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -102,7 +103,7 @@ public class HappyHorseProvider implements VideoProvider {
         if (root.has("code") && !root.get("code").asText().equals("0")) {
             String code = root.get("code").asText();
             metrics.recordLlmCall(currentModel(), false, latencyMs, 0, 0, code);
-            throw new BusinessError("HappyHorse 业务错误 [" + code + "]", root.path("message").asText(""), code);
+            throw new ProviderBusinessException(code, root.path("message").asText("供应商拒绝请求"));
         }
         JsonNode output = root.get("output");
         String taskId = output != null && output.has("task_id") ? output.get("task_id").asText() : null;
@@ -124,7 +125,14 @@ public class HappyHorseProvider implements VideoProvider {
                 .build();
 
         HttpResponse<String> resp = newClient().send(req, HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() == 429 || resp.statusCode() >= 500)
+            throw new IOException("HappyHorse 暂时不可用，HTTP " + resp.statusCode());
+        if (resp.statusCode() >= 400)
+            throw new ProviderBusinessException("HTTP_" + resp.statusCode(), "供应商拒绝查询请求");
         JsonNode root = JSON.readTree(resp.body());
+        if (root.has("code") && !root.get("code").asText().equals("0"))
+            throw new ProviderBusinessException(root.get("code").asText(),
+                    root.path("message").asText("供应商拒绝查询请求"));
         JsonNode output = root.get("output");
         String taskStatus = output != null && output.has("task_status") ? output.get("task_status").asText() : "PENDING";
 
@@ -200,12 +208,4 @@ public class HappyHorseProvider implements VideoProvider {
         return trimmed + suffix + (currentModel().contains("r2v") ? r2vSuffix : "");
     }
 
-    public static class BusinessError extends RuntimeException {
-        public final String providerCode;
-        public BusinessError(String message, String userMsg, String providerCode) {
-            super(userMsg);
-            this.providerCode = providerCode;
-        }
-        public boolean isProviderError() { return true; }
-    }
 }

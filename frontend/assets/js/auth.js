@@ -11,9 +11,16 @@
 
   function token() { return localStorage.getItem(LS_TOKEN); }
   function saveToken(data) {
-    if (data && data.token) { localStorage.setItem(LS_TOKEN, data.token); localStorage.setItem(LS_USER, JSON.stringify(data.user)); }
+    if (data && data.token) {
+      localStorage.setItem(LS_TOKEN, data.token);
+      localStorage.setItem(LS_USER, JSON.stringify(data.user));
+      if (window.MOCK && window.MOCK.setAccount) window.MOCK.setAccount(data.user);
+    }
   }
-  function clearToken() { localStorage.removeItem(LS_TOKEN); localStorage.removeItem(LS_USER); }
+  function clearToken() {
+    localStorage.removeItem(LS_TOKEN); localStorage.removeItem(LS_USER);
+    if (window.MOCK && window.MOCK.setAccount) window.MOCK.setAccount(null);
+  }
   var currentUser = (function () {
     try { var u = localStorage.getItem(LS_USER); return u ? JSON.parse(u) : null; } catch (e) { return null; }
   })();
@@ -28,6 +35,7 @@
       method: opts.method || "GET",
       headers: headers,
       body: opts.body ? JSON.stringify(opts.body) : undefined,
+      signal: opts.signal,
     }).then(function (r) { return r.json(); })
       .catch(function () {
         var e = new Error("后端不可达，已进入演示模式");
@@ -61,7 +69,7 @@
         if (d.code === 0 && d.data) { saveToken(d.data); currentUser = d.data.user; updateNav(); return currentUser; }
         throw new Error(d.message || "注册失败");
       }).catch(function (e) {
-        if (e && e.offline) return createMockSession((username || "访客").trim().slice(0, 16) || "访客");
+        if (window.SLOWSCAPE_DEMO_MODE === true && e && e.offline) return createMockSession((username || "访客").trim().slice(0, 16) || "访客");
         throw e;
       });
     },
@@ -70,12 +78,34 @@
         if (d.code === 0 && d.data) { saveToken(d.data); currentUser = d.data.user; updateNav(); return currentUser; }
         throw new Error(d.message || "账号或密码错误");
       }).catch(function (e) {
-        if (e && e.offline) return createMockSession((login || "访客").trim().slice(0, 16) || "访客");
+        if (window.SLOWSCAPE_DEMO_MODE === true && e && e.offline) return createMockSession((login || "访客").trim().slice(0, 16) || "访客");
         throw e;
       });
     },
     logout: function () { clearToken(); currentUser = null; updateNav(); if (window.App) window.App.navigate("#/"); },
     me: function () { return authReq("/me"); },
+    validateSession: function () {
+      if (!currentUser || !token()) {
+        clearToken(); currentUser = null; updateNav();
+        return Promise.resolve(false);
+      }
+      var controller = window.AbortController ? new window.AbortController() : null;
+      var timeout = controller ? setTimeout(function () { controller.abort(); }, 5000) : null;
+      return authReq("/me", { signal: controller ? controller.signal : undefined }).catch(function () {
+        return null;
+      }).then(function (d) {
+        if (!d) return true;
+        if (d.code === 0 && d.data) {
+          currentUser = d.data;
+          localStorage.setItem(LS_USER, JSON.stringify(currentUser));
+          if (window.MOCK && window.MOCK.setAccount) window.MOCK.setAccount(currentUser);
+          updateNav();
+          return true;
+        }
+        clearToken(); currentUser = null; updateNav();
+        return false;
+      }).finally(function () { if (timeout) clearTimeout(timeout); });
+    },
   };
 
   // ---- 全局导航更新 ----
@@ -175,7 +205,7 @@
     form.addEventListener("submit", function (e) {
       e.preventDefault(); err.textContent = ""; submitBtn.disabled = true;
       Auth.login(inpLogin.value.trim(), inpPass.value).then(function () {
-        window.App.navigate("#/");
+        window.App.afterLogin();
       }).catch(function (msg) {
         err.textContent = typeof msg === "string" ? msg : (msg.message || "登录失败");
         submitBtn.disabled = false;
@@ -211,7 +241,7 @@
     var form = UI.el("form", { class: "form", novalidate: "" });
     var inpUser = UI.el("input", { class: "field", type: "text", placeholder: "用户名", autocomplete: "username", "aria-label": "用户名" });
     var inpEmail = UI.el("input", { class: "field", type: "email", placeholder: "邮箱", autocomplete: "email", "aria-label": "邮箱" });
-    var inpPass = UI.el("input", { class: "field", type: "password", placeholder: "密码（至少 6 位）", autocomplete: "new-password", "aria-label": "密码" });
+    var inpPass = UI.el("input", { class: "field", type: "password", placeholder: "密码（至少 8 位）", autocomplete: "new-password", "aria-label": "密码", minlength: "8" });
     var inpConfirm = UI.el("input", { class: "field", type: "password", placeholder: "再次输入密码", autocomplete: "new-password", "aria-label": "确认密码" });
     var err = UI.el("div", { class: "form-error" });
     var submitBtn = UI.el("button", { class: "btn btn-primary", type: "submit", style: "width:100%", text: "注册并进入" });
@@ -235,7 +265,7 @@
         return;
       }
       Auth.register(inpUser.value.trim(), inpEmail.value.trim(), inpPass.value).then(function () {
-        window.App.navigate("#/");
+        window.App.afterLogin();
       }).catch(function (msg) {
         err.textContent = typeof msg === "string" ? msg : (msg.message || "注册失败");
         submitBtn.disabled = false;
