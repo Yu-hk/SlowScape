@@ -80,11 +80,57 @@
     for (var i = 0; i < tags.length; i++) {
       if (PROVIDER_NAMES.indexOf(tags[i]) < 0 && SCENE_LABEL[tags[i]]) return tags[i];
     }
-    return "gradient";
+    return asset && asset.source === "library" ? "free" : "gradient";
   }
 
   // 后端任务只有 status（queued/processing/succeeded/failed），无 stage 词，做近似映射
   function statusToStage(s) { return s === "queued" ? "构图" : (s === "processing" ? "上色" : "完成"); }
+
+  var mediaRefreshes = {};
+  var lastMediaRefreshNotice = 0;
+  function noticeMediaRefreshFailure() {
+    if (Date.now() - lastMediaRefreshNotice < 60 * 1000) return;
+    lastMediaRefreshNotice = Date.now();
+    toast("视频地址刷新失败，请检查登录或稍后重试");
+  }
+  function signedMediaExpiry(url) {
+    try {
+      var params = new URL(url).searchParams;
+      if (!params.get("X-Amz-Signature")) return 0;
+      var issued = params.get("X-Amz-Date") || "";
+      var seconds = Number(params.get("X-Amz-Expires"));
+      if (!/^\d{8}T\d{6}Z$/.test(issued) || !Number.isFinite(seconds) || seconds <= 0) return 0;
+      var start = Date.UTC(Number(issued.slice(0, 4)), Number(issued.slice(4, 6)) - 1,
+        Number(issued.slice(6, 8)), Number(issued.slice(9, 11)), Number(issued.slice(11, 13)),
+        Number(issued.slice(13, 15)));
+      return start + seconds * 1000;
+    } catch (e) { return 0; }
+  }
+  function signedMediaNeedsRefresh(asset) {
+    var preview = signedMediaExpiry(asset && asset.preview);
+    var master = signedMediaExpiry(asset && asset.master);
+    var expiry = preview && master ? Math.min(preview, master) : preview || master;
+    return !!expiry && Date.now() + 60 * 1000 >= expiry;
+  }
+  function ensureFreshMedia(asset, force) {
+    if (!asset || !asset.video_id ||
+        !(signedMediaExpiry(asset.preview) || signedMediaExpiry(asset.master)) ||
+        (!force && !signedMediaNeedsRefresh(asset))) return Promise.resolve(asset);
+    var id = asset.video_id;
+    if (!mediaRefreshes[id]) {
+      mediaRefreshes[id] = window.API.getVideo(id).then(function (fresh) {
+        if (!fresh || fresh.video_id !== id || !fresh.preview || !fresh.master)
+          throw new Error("视频播放地址刷新失败");
+        if (window.MOCK && window.MOCK.pushGenerated) window.MOCK.pushGenerated(fresh);
+        return fresh;
+      }).finally(function () { delete mediaRefreshes[id]; });
+    }
+    return mediaRefreshes[id].then(function (fresh) {
+      asset.preview = fresh.preview;
+      asset.master = fresh.master;
+      return asset;
+    });
+  }
 
   // ---- 渐进视频加载：poster(底图) → preview(360) → master(1080) 无感替换 ----
   // parent 需为定位容器；返回 { video, destroy }。
@@ -97,39 +143,71 @@
     var video = el("video", {
       muted: "", loop: opts.loop === false ? null : "",
       playsinline: "", preload: "auto",
-      poster: asset.poster, src: asset.preview
+      poster: asset.poster
     });
     if (opts.muted !== false) video.muted = true;
-    if (opts.autoplay !== false) {
-      video.autoplay = true;
-      var p = video.play();
-      if (p && p.catch) p.catch(function () {});
-    }
+    if (opts.autoplay !== false) video.autoplay = true;
 
     parent.appendChild(poster);
     parent.appendChild(video);
 
     function reveal() { video.classList.add("ready"); }
     video.addEventListener("loadeddata", reveal);
-    video.addEventListener("playing", reveal);
-
-    var upgradeTimer = null, probe = null;
-    if (opts.upgrade !== false) {
-      // preview 起播后，后台渐进加载 master，就绪无感替换
+    var upgradeTimer = null, probe = null, destroyed = false;
+    var quality = "preview", recoveryAttempts = 0, lastRecoveryAt = 0;
+    video.addEventListener("playing", function () { reveal(); recoveryAttempts = 0; });
+    function playUrl(url) {
+      if (destroyed || !url) return;
+      video.src = url;
+      if (opts.autoplay !== false) {
+        var p = video.play(); if (p && p.catch) p.catch(function () {});
+      }
+    }
+    function scheduleUpgrade() {
+      if (upgradeTimer) clearTimeout(upgradeTimer);
+      if (opts.upgrade === false || !asset.master || asset.master === asset.preview) return;
       upgradeTimer = setTimeout(function () {
+        if (destroyed) return;
         try {
-          probe = el("video", { muted: "", preload: "auto", src: asset.master });
+          var target = asset.master;
+          probe = el("video", { muted: "", preload: "auto", src: target });
           probe.muted = true;
           probe.addEventListener("canplay", function () {
-            video.src = asset.master;
-            var pl = video.play(); if (pl && pl.catch) pl.catch(function () {});
+            if (destroyed || asset.master !== target) return;
+            quality = "master";
+            playUrl(target);
           });
           probe.load();
         } catch (e) {}
       }, 2600);
     }
+    function startPreview() {
+      if (destroyed) return;
+      quality = "preview";
+      playUrl(asset.preview);
+      scheduleUpgrade();
+    }
+    video.addEventListener("error", function () {
+      if (destroyed || recoveryAttempts > 0 || Date.now() - lastRecoveryAt < 30 * 1000 ||
+          !(signedMediaExpiry(asset.preview) || signedMediaExpiry(asset.master))) return;
+      recoveryAttempts++;
+      lastRecoveryAt = Date.now();
+      var failedUrl = video.getAttribute("src");
+      ensureFreshMedia(asset, true).then(function () {
+        if (destroyed) return;
+        var updated = quality === "master" ? asset.master : asset.preview;
+        if (updated && updated !== failedUrl) {
+          playUrl(updated);
+          if (quality === "preview") scheduleUpgrade();
+        }
+      }).catch(noticeMediaRefreshFailure);
+    });
+    if (signedMediaNeedsRefresh(asset))
+      ensureFreshMedia(asset).then(startPreview).catch(noticeMediaRefreshFailure);
+    else startPreview();
 
     function destroy() {
+      destroyed = true;
       if (upgradeTimer) clearTimeout(upgradeTimer);
       try { video.pause(); } catch (e) {}
       if (video.parentNode) video.parentNode.removeChild(video);
@@ -160,34 +238,83 @@
     stage.appendChild(fog);
     var cur = 0, idx = startIndex || 0;
     if (idx < 0 || idx >= list.length) idx = 0;
-    var roamTimer = null, paused = false;
+    var roamTimer = null, paused = false, destroyed = false;
     function clearRoam() { if (roamTimer) { clearTimeout(roamTimer); roamTimer = null; } }
-    function loadInto(L, asset) {
-      L.poster.style.backgroundImage = "url('" + asset.poster + "')";
-      L.video.poster = asset.poster;
-      L.video.src = asset.preview;
-      L.video.loop = true;
+    function playLayer(L, url) {
+      if (destroyed || !url) return;
+      L.video.src = url;
+      var pl = L.video.play(); if (pl && pl.catch) pl.catch(function () {});
+    }
+    function scheduleMaster(L, asset, token) {
       if (L.masterTimer) clearTimeout(L.masterTimer);
+      if (!asset.master || asset.master === asset.preview) return;
       L.masterTimer = setTimeout(function () {
+        if (destroyed || L.loadToken !== token) return;
         try {
-          var probe = el("video", { muted: "", preload: "auto", src: asset.master });
+          var target = asset.master;
+          var probe = el("video", { muted: "", preload: "auto", src: target });
           probe.muted = true;
           probe.addEventListener("canplay", function () {
-            if (L.video && L.video.src.indexOf(asset.master) < 0) {
-              L.video.src = asset.master;
-              var pl = L.video.play(); if (pl && pl.catch) pl.catch(function () {});
-            }
+            if (destroyed || L.loadToken !== token || asset.master !== target) return;
+            L.quality = "master";
+            playLayer(L, target);
           });
           probe.load();
         } catch (e) {}
       }, 2600);
     }
+    function loadInto(L, asset) {
+      var token = L.loadToken = (L.loadToken || 0) + 1;
+      L.asset = asset;
+      L.quality = "preview";
+      L.recoveryAttempts = 0;
+      L.lastRecoveryAt = 0;
+      L.loading = true;
+      L.poster.style.backgroundImage = "url('" + asset.poster + "')";
+      L.video.poster = asset.poster;
+      L.video.classList.remove("ready");
+      L.video.pause();
+      L.video.removeAttribute("src");
+      L.video.load();
+      L.video.loop = true;
+      if (L.masterTimer) clearTimeout(L.masterTimer);
+      function start() {
+        if (destroyed || L.loadToken !== token) return;
+        L.loading = false;
+        playLayer(L, asset.preview);
+        scheduleMaster(L, asset, token);
+      }
+      if (signedMediaNeedsRefresh(asset))
+        ensureFreshMedia(asset).then(start).catch(function () {
+          L.loading = false;
+          noticeMediaRefreshFailure();
+        });
+      else start();
+    }
+    layers.forEach(function (L) {
+      L.video.addEventListener("playing", function () { L.recoveryAttempts = 0; });
+      L.video.addEventListener("error", function () {
+        if (destroyed || L.loading || !L.asset || L.recoveryAttempts > 0 ||
+            !(signedMediaExpiry(L.asset.preview) || signedMediaExpiry(L.asset.master)) ||
+            Date.now() - (L.lastRecoveryAt || 0) < 30 * 1000) return;
+        L.recoveryAttempts++;
+        L.lastRecoveryAt = Date.now();
+        var asset = L.asset, token = L.loadToken, failedUrl = L.video.getAttribute("src");
+        ensureFreshMedia(asset, true).then(function () {
+          if (destroyed || L.loadToken !== token) return;
+          var updated = L.quality === "master" ? asset.master : asset.preview;
+          if (updated && updated !== failedUrl) {
+            playLayer(L, updated);
+            if (L.quality === "preview") scheduleMaster(L, asset, token);
+          }
+        }).catch(noticeMediaRefreshFailure);
+      });
+    });
     function activate(targetIdx) {
       var nextIdx = ((targetIdx % list.length) + list.length) % list.length;
       if (nextIdx === idx) return;
       var curL = layers[cur], nextL = layers[1 - cur];
       loadInto(nextL, list[nextIdx]);
-      var pl = nextL.video.play(); if (pl && pl.catch) pl.catch(function () {});
       // 触发柔雾过渡动画（先移除再强制重排，确保每次切换都重新播放）
       stage.classList.remove("is-transitioning");
       void stage.offsetWidth;
@@ -201,7 +328,6 @@
     function scheduleNext() { clearRoam(); roamTimer = setTimeout(function () { activate(idx + 1); }, interval); }
     loadInto(layers[cur], list[idx]);
     layers[cur].layer.classList.add("is-active");
-    var pl0 = layers[cur].video.play(); if (pl0 && pl0.catch) pl0.catch(function () {});
     onActive(list[idx]);
     if (!opts.noAuto) scheduleNext();
     return {
@@ -212,9 +338,11 @@
       getActive: function () { return layers[cur].video; },
       getActiveAsset: function () { return list[idx]; },
       destroy: function () {
+        destroyed = true;
         clearRoam();
         stage.classList.remove("is-transitioning");
         layers.forEach(function (L) {
+          L.loadToken++;
           if (L.masterTimer) clearTimeout(L.masterTimer);
           try { L.video.pause(); } catch (e) {}
           if (L.layer.parentNode) L.layer.parentNode.removeChild(L.layer);
@@ -316,39 +444,54 @@
     var lib = (opts.library || window.MOCK.library || []).slice();
     var selected = [], cardsByUrl = {};
     var grid = el('div', { class: 'ref-grid' });
-    lib.forEach(function (a) {
-      var on = false;
-      var card = el('button', { class: 'ref-card', type: 'button', 'aria-label': a.title }, [
-        el('div', { class: 'ref-thumb', style: 'background-image:url(\'' + a.poster + '\')' }),
-        el('span', { class: 'ref-name', text: cleanTitle(a.title, a.video_id) })
-      ]);
-      card.addEventListener('click', function () {
-        if (on) { on = false; var i = selected.indexOf(a.poster); if (i >= 0) selected.splice(i, 1); card.classList.remove('on'); }
-        else { if (selected.length >= max) { var first = selected.shift(); var fc = cardsByUrl[first]; if (fc) { fc.classList.remove('on'); fc._on = false; } } on = true; selected.push(a.poster); card.classList.add('on'); }
+    function renderCards() {
+      grid.innerHTML = '';
+      cardsByUrl = {};
+      lib.forEach(function (a) {
+        var card = el('button', { class: 'ref-card', type: 'button', 'aria-label': a.title }, [
+          el('div', { class: 'ref-thumb', style: 'background-image:url(\'' + a.poster + '\')' }),
+          el('span', { class: 'ref-name', text: cleanTitle(a.title, a.video_id) })
+        ]);
+        card.addEventListener('click', function () {
+          var i = selected.indexOf(a.poster);
+          if (i >= 0) { selected.splice(i, 1); card.classList.remove('on'); return; }
+          if (selected.length >= max) {
+            var first = selected.shift(), firstCard = cardsByUrl[first];
+            if (firstCard) firstCard.classList.remove('on');
+          }
+          selected.push(a.poster);
+          card.classList.add('on');
+        });
+        cardsByUrl[a.poster] = card;
+        if (selected.indexOf(a.poster) >= 0) card.classList.add('on');
+        grid.appendChild(card);
       });
-      cardsByUrl[a.poster] = card; card._on = on;
-      grid.appendChild(card);
-    });
+    }
+    renderCards();
     return {
       el: grid,
       get: function () { return selected.slice(); },
       set: function (posters) {
-        posters = posters || [];
-        selected.forEach(function (p) { var c = cardsByUrl[p]; if (c) { c.classList.remove('on'); c._on = false; } });
-        selected = [];
-        posters.slice(0, max).forEach(function (p) {
-          selected.push(p);
-          var c = cardsByUrl[p];
-          if (c) { c.classList.add('on'); c._on = true; }
-        });
+        selected.forEach(function (p) { var c = cardsByUrl[p]; if (c) c.classList.remove('on'); });
+        selected = (posters || []).filter(function (p, i, all) {
+          return !!cardsByUrl[p] && all.indexOf(p) === i;
+        }).slice(0, max);
+        selected.forEach(function (p) { cardsByUrl[p].classList.add('on'); });
       },
-      fallback: function () { return lib.slice(0, 2).map(function (x) { return x.poster; }); }
+      setLibrary: function (items) {
+        var previous = selected.slice();
+        lib = (items || []).slice();
+        selected = previous.filter(function (p) { return lib.some(function (a) { return a.poster === p; }); });
+        renderCards();
+      },
+      fallback: function () { return lib.slice(0, max).map(function (x) { return x.poster; }); }
     };
   }
 
   window.UI = {
     icon: icon, el: el, esc: esc, sceneLabel: sceneLabel, describe: describe,
     cleanTitle: cleanTitle, assetGroup: assetGroup,
+    signedMediaNeedsRefresh: signedMediaNeedsRefresh, ensureFreshMedia: ensureFreshMedia,
     mountProgressiveVideo: mountProgressiveVideo, mountRoaming: mountRoaming,
     ctrlButton: ctrlButton, setBtnIcon: setBtnIcon, toast: toast,
     buildCard: buildCard, makePacer: makePacer, statusToStage: statusToStage, refPicker: refPicker

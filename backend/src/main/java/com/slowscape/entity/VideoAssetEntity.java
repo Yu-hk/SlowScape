@@ -12,13 +12,18 @@ import java.util.stream.Collectors;
 @Entity
 @Table(name = "video_assets", indexes = {
     @Index(name = "idx_source", columnList = "source"),
-    @Index(name = "idx_created", columnList = "createdAt")
+    @Index(name = "idx_created", columnList = "createdAt"),
+    @Index(name = "idx_asset_owner_created", columnList = "ownerId,createdAt")
 })
 public class VideoAssetEntity {
     private static final String SEP = "|";
 
     @Id @Column(length = 64)
     private String videoId;
+
+    /** 库素材为 null；用户生成资产必须有 ownerId。 */
+    @Column(length = 64)
+    private String ownerId;
 
     @Column(length = 128)
     private String title;
@@ -115,6 +120,8 @@ public class VideoAssetEntity {
 
     // getters / setters for JPA
     public String getVideoId() { return videoId; }
+    public String getOwnerId() { return ownerId; }
+    public void setOwnerId(String v) { this.ownerId = v; }
     public String getTitle() { return title; }
     public void setVideoId(String v) { this.videoId = v; }
     public void setTitle(String v) { this.title = v; }
@@ -142,6 +149,7 @@ public class VideoAssetEntity {
     public void setRefUrls(String v) { this.refUrls = v; }
     public String getEmbedding() { return embedding; }
     public void setEmbedding(String v) { this.embedding = v; }
+    public String getSource() { return source; }
     public void setSource(String v) { this.source = v; }
     public String getCreatedAt() { return createdAt; }
     public void setCreatedAt(String v) { this.createdAt = v; }

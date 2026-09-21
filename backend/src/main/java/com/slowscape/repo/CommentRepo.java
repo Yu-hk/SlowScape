@@ -6,4 +6,5 @@ import java.util.List;
 
 public interface CommentRepo extends JpaRepository<CommentEntity, Long> {
     List<CommentEntity> findByVideoIdOrderByCreatedAtAsc(String videoId);
+    void deleteByVideoId(String videoId);
 }

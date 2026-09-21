@@ -72,8 +72,14 @@
   }
 
   // ---------- 路由 ----------
+  var pendingWatchHash = null;
   window.App = {
     navigate: function (hash) { if (location.hash === hash) render(); else location.hash = hash; },
+    afterLogin: function () {
+      var target = pendingWatchHash || "#/";
+      pendingWatchHash = null;
+      this.navigate(target);
+    },
     setTheme: applyTheme, getTheme: getTheme
   };
 
@@ -104,6 +110,7 @@
     }
     // watch 页需登录：未登录强制跳登录页（登录后可再进入）
     if (route.name === "watch" && window.Auth && !window.Auth.isLoggedIn()) {
+      pendingWatchHash = location.hash;
       location.hash = "#/login";
       return;
     }
@@ -135,15 +142,20 @@
     applyTheme(getTheme());
     updateBreath();
     MOCK.onAnyTask(updateBreath);
-    window.addEventListener("hashchange", render);
-    // 默认页：已登录 → 首页；未登录 → 登录页
-    var authed = window.Auth && window.Auth.isLoggedIn();
-    if (!location.hash || location.hash === "#" || location.hash === "#/") {
-      location.hash = authed ? "#/" : "#/login";
-    } else if (!authed && (location.hash === "#/login" || location.hash === "#/register")) {
-      // 未登录用户访问登录/注册 → 没问题，让他们继续
+    function finishBoot(wasLoggedIn, stillLoggedIn) {
+      window.addEventListener("hashchange", render);
+      if (wasLoggedIn && !stillLoggedIn) location.hash = "#/login";
+      else if (!location.hash || location.hash === "#" || location.hash === "#/") {
+        location.hash = stillLoggedIn ? "#/" : "#/login";
+      }
+      render();
     }
-    render();
+    var authed = window.Auth && window.Auth.isLoggedIn();
+    if (authed && window.Auth.validateSession) {
+      view.innerHTML = "";
+      view.appendChild(UI.el("p", { class: "quiet container", role: "status", text: "正在确认登录状态…" }));
+      window.Auth.validateSession().then(function (valid) { finishBoot(authed, valid); });
+    } else finishBoot(authed, authed);
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);

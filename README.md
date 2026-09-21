@@ -25,10 +25,27 @@ SlowScape/
 │   │   ├── js/                        # app.js auth.js data.js pages.js starfield.js ui.js ...
 │   │   └── img/{aurora,land}/         # 图像资源（aurora 用于登录页 / land 用于落地页背景；watch 页星空由 starfield.js 程序化渲染，无图片依赖）
 │   └── R2V_REFERENCE_SELECTION_GUIDE.md
+├── deploy/postgres/         # PostgreSQL 容器初始化脚本
+├── compose.yaml             # 本地完整栈（应用 + pgvector + MinIO）
+├── Dockerfile               # 后端与前端的一体化运行镜像
 └── design-tokens.json       # 设计系统 Token（Design Token 单一来源）
 ```
 
 ## 本地运行
+
+### Docker Compose（推荐）
+
+```bash
+cp .env.example .env         # Windows PowerShell 可用：Copy-Item .env.example .env
+docker compose up --build
+```
+
+应用默认访问 `http://localhost:3000`，数据库默认监听 `localhost:5433`，本地对象存储监听
+`localhost:9000`。首次启动会创建
+pgvector 扩展并由 Flyway 初始化表结构；应用健康状态可从 `http://localhost:3000/actuator/health` 查看。
+停止服务使用 `docker compose down`；数据保存在命名卷中，只有显式执行
+`docker compose down -v` 才会同时移除本地数据库与生成视频数据。
+不在本机安装 Maven 时，可用 `docker build --target test .` 运行后端测试。
 
 ### 后端
 
@@ -37,24 +54,67 @@ cd backend
 mvn spring-boot:run          # 默认端口见 application.properties
 ```
 
+数据库结构由 Flyway 管理，启动时会先执行 `backend/src/main/resources/db/migration/` 下尚未应用的迁移，
+随后 Hibernate 仅做结构校验。已有的 Hibernate 开发库会从基线版本 `0` 安全接管。
+
 ### 前端
 
 前端为静态资源，由后端托管（或任意静态服务器）。开发期可直接用 `mvn spring-boot:run` 一并 serve，
-默认访问 `http://localhost:8080`（或后端配置的端口，`application.properties` 默认 `PORT` 或 3000）。
+默认访问 `http://localhost:3000`（或 `PORT` 指定的后端端口）。
 
 ### 环境变量（密钥一律通过环境变量注入，不要提交到仓库）
 
 | 变量 | 说明 | 默认 |
 |------|------|------|
 | `DB_URL` / `DB_USER` / `DB_PASSWORD` | PostgreSQL 连接 | `jdbc:postgresql://localhost:5433/slowscape` / `postgres` / `postgres123` |
-| `JWT_TOKEN_SECRET` | JWT 签名密钥（≥32 字节） | 开发默认值（生产必须设置） |
-| `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_EMAIL` | 种子管理员 | `admin` / `admin123` / `admin@mansu.app` |
-| `HAPPYHORSE_API_KEY` | 万相/HappyHorse 文生视频 Key | 空（未配置时回退 Mock） |
+| `JWT_TOKEN_SECRET` | JWT 签名密钥（≥32 字节）；未设置时使用仅本次进程有效的随机密钥，重启会使旧登录失效 | 空 |
+| `SLOWSCAPE_PRODUCTION` | 正式环境设为 `true`，启动时强制要求稳定的 JWT 密钥 | `false` |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_EMAIL` | 种子管理员；仅在设置 `ADMIN_PASSWORD` 时创建 | `admin` / 空 / `admin@mansu.app` |
+| `HAPPYHORSE_API_KEY` | 万相/HappyHorse 文生视频 Key | 空（任务会明确失败） |
 | `WAN_API_KEY` | DashScope 通用 Key（Embedding 复用） | 空 |
 | `HAILUO_API_KEY` / `KLING_API_KEY` | 海螺 / 可灵（占位适配器） | 空 |
+| `SLOWSCAPE_MOCK_ENABLED` | 显式启用后端演示生成；生产环境保持关闭 | `false` |
 | `CORS_ALLOWED_ORIGINS` | 跨域来源，逗号分隔；同源托管留空 | 空 |
+| `APP_PORT` / `POSTGRES_PORT` | Docker Compose 暴露到宿主机的端口 | `3000` / `5433` |
+| `MINIO_PORT` / `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | 本地 MinIO 端口和开发凭据；正式环境不要复用 | `9000` / `slowscape_dev` / 本地默认值 |
+| `SLOWSCAPE_MEDIA_ENABLED` | 非 Compose 运行时是否启用 S3 兼容归档；未配置时生成视频不能保存为成功资产 | `false` |
+| `SLOWSCAPE_MEDIA_S3_ENDPOINT` / `SLOWSCAPE_MEDIA_S3_PUBLIC_ENDPOINT` | 内部上传端点 / 浏览器可访问的签名播放端点 | 空 |
+| `SLOWSCAPE_MEDIA_S3_REGION` / `SLOWSCAPE_MEDIA_S3_BUCKET` | S3 区域 / 私有桶名 | `us-east-1` / `slowscape-generated` |
+| `SLOWSCAPE_MEDIA_S3_ACCESS_KEY` / `SLOWSCAPE_MEDIA_S3_SECRET_KEY` | S3 访问凭据 | 空 |
+| `SLOWSCAPE_MEDIA_ALLOWED_HOSTS` | 允许下载的供应商视频域名后缀，逗号分隔；需与实际供应商 URL 匹配 | 空（Compose 默认 `aliyuncs.com`） |
 
 > 参考 `.env.example`（已加入 `.gitignore`，不提交真实密钥）。
+
+前端演示数据同样默认关闭。如需纯静态演示，可在加载 `api.js` 前显式设置
+`window.SLOWSCAPE_DEMO_MODE = true`；正常开发和生产环境不应开启。
+浏览器端的收藏、生成记录缓存、观看次数和关注状态按用户 ID 分开保存。旧版未标记所属用户的
+`slowscape.favorites`、`slowscape.feed` 等键会保留在本机，但不会自动归入任何账号；
+生成记录可从服务端重新同步，旧收藏如需迁移应先确认其所属账号。
+
+生成接口 `POST /api/v1/videos/generate` 支持可选的 `Idempotency-Key` 请求头（1～128 字符）。
+同一用户使用相同键和相同参数重试，会返回原任务（HTTP 200）；首次创建返回 HTTP 202；
+同一键用于不同参数会返回 HTTP 409。前端提交时自动附带新键，网络错误重试沿用原键，
+避免请求已到达服务端但响应丢失时重复生成。每个用户最多同时有 3 个排队或处理中的任务。
+生成页会先请求 `GET /api/v1/videos/generation-capability`，按默认 `standard` 档确认服务是否可用；
+不可用或状态查询失败时会暂停提交并提供重新检查入口。提交时服务端仍会再次校验，防止状态变化。
+服务端会对提示词做 NFKC、大小写和分隔符归一化后再执行硬拦截，额外词可通过
+`SLOWSCAPE_BLOCKED_TERMS`（逗号分隔）配置。该机制只是最低防线，公网部署仍应接入专业内容安全服务。
+
+仓库内置 GitHub Actions，提交到 `main` 或创建 PR 时会同时运行前端 Node 测试和后端 Maven 测试。
+
+供应商生成完成后，服务端仅从白名单 HTTPS 地址下载 MP4（最多 512 MiB），写入私有 S3 兼容桶后
+才标记任务成功；数据库保存对象标识，视频查询返回 30 分钟有效的签名播放地址。归档失败会明确将任务
+标记为失败，不会保存可能过期的供应商地址。Compose 使用本地 MinIO 命名卷；正式环境应配置受管
+S3 兼容存储及浏览器可访问的 HTTPS 签名端点，并设置强凭据和实际供应商媒体域名。
+前端在签名链接临近到期或播放出错时按视频 ID 刷新地址；下载前也会重新获取地址。
+归档使用独立线程池（最多 2 个并行、8 个排队），不会占用供应商提交与轮询线程；超过容量的任务
+会以 `MEDIA_ARCHIVE_BUSY` 明确失败，避免无上限堆积视频临时文件。
+删除生成视频时，数据库会在同一事务中写入对象存储清理记录；若删除对象失败，后台按退避间隔重试，
+避免丢失引用后形成无法追踪的孤儿文件。
+
+进程内生成任务使用实例租约：运行中的实例每 30 秒续租，租约过期后其他实例才会将遗留任务
+标记为失败；正常关闭只清理本实例的任务。V3 迁移会给旧版本进行中的任务留出 15 分钟宽限期。
+此机制避免滚动部署时误伤其他实例，但不会跨进程恢复供应商轮询；任务中断后仍需重新生成。
 
 ## 核心亮点
 

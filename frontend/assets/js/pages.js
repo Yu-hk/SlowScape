@@ -8,11 +8,13 @@
   var UI = window.UI, MOCK = window.MOCK, API = window.API;
   // 拉后端 /feed 并入 MOCK，同时清掉"后端没有"的孤儿（防旧会话留下的空卡）。
   function syncBackendFeed() {
+    var accountKey = MOCK.userKey("feed");
     return API.feed().then(function (items) {
+      if (!accountKey || accountKey !== MOCK.userKey("feed")) return [];
       var backendIds = {};
       (items || []).forEach(function (a) { backendIds[a.video_id] = a; });
       try { MOCK.removeStaleFeed && MOCK.removeStaleFeed(backendIds); } catch (e) {}
-      (items || []).forEach(function (a) { try { MOCK.pushGenerated(a); } catch (e) {} });
+      (items || []).slice().reverse().forEach(function (a) { try { MOCK.pushGenerated(a); } catch (e) {} });
       return items || [];
     }).catch(function () { return []; });
   }
@@ -93,6 +95,16 @@
 
   window.Pages.home = function (view) {
     view.innerHTML = "";
+    var disposed = false, homeLoaded = window.SLOWSCAPE_DEMO_MODE === true, homeFeed = [];
+    function homeItems() {
+      if (window.SLOWSCAPE_DEMO_MODE === true) return unionLibraryFeed();
+      if (!homeLoaded) return [];
+      var items = backendLibrary.slice();
+      homeFeed.slice().reverse().forEach(function (a) {
+        if (!items.some(function (x) { return x.video_id === a.video_id; })) items.unshift(a);
+      });
+      return items;
+    }
     var phase = phaseNow();
     var root = UI.el("div", { class: "home", "data-phase": phase });
 
@@ -117,13 +129,14 @@
     root.appendChild(bg);
 
     // ---- 此刻舞台：全屏慢视频 + 四时问候 + 呼吸条（吸 4s · 屏 7s · 呼 8s） ----
-    var featured = unionLibraryFeed()[0] || MOCK.library[0];
-    var stage = UI.el("section", { class: "stage", role: "button", tabindex: "0", "aria-label": "进入沉浸观看" });
+    var featured = homeItems()[0] || null;
+    var stage = UI.el("section", { class: "stage", role: "button", tabindex: "0", "aria-label": "进入沉浸观看",
+      "aria-busy": featured ? "false" : "true", "aria-disabled": featured ? "false" : "true" });
     stage.appendChild(UI.el("div", { class: "scrim" }));
     stage.appendChild(UI.el("div", { class: "stage-greet" }, [
       UI.el("div", { class: "eyebrow", text: PHASES[phase].key + " · 此刻" }),
       UI.el("h1", { text: PHASES[phase].greet }),
-      UI.el("p", { class: "stage-meta", text: (featured.title || UI.sceneLabel(UI.assetGroup(featured))) + " · " + (featured.source === "library" ? "官方库" : "我的生成") + " · 约 " + (featured.duration || 12) + " 秒" })
+      UI.el("p", { class: "stage-meta", text: featured ? (featured.title || UI.sceneLabel(UI.assetGroup(featured))) + " · " + (featured.source === "library" ? "官方库" : "我的生成") + " · 约 " + (featured.duration || 12) + " 秒" : "风景正在抵达…" })
     ]));
     var breathText = UI.el("span", { class: "phase-text", text: "吸 · 4" });
     stage.appendChild(UI.el("div", { class: "stage-breath" }, [
@@ -132,7 +145,17 @@
     ]));
     root.appendChild(stage);
     view.appendChild(root);
-    var stageVideo = UI.mountProgressiveVideo(stage, featured, { upgrade: true });
+    var stageVideo = featured ? UI.mountProgressiveVideo(stage, featured, { upgrade: true }) : null;
+    function setFeatured(asset) {
+      if (stageVideo) stageVideo.destroy();
+      featured = asset;
+      stage.setAttribute("aria-busy", "false");
+      stage.setAttribute("aria-disabled", asset ? "false" : "true");
+      stage.querySelector(".stage-meta").textContent = asset
+        ? (asset.title || UI.sceneLabel(UI.assetGroup(asset))) + " · " + (asset.source === "library" ? "官方库" : "我的生成") + " · 约 " + (asset.duration || 12) + " 秒"
+        : "暂无可播放的风景";
+      stageVideo = asset ? UI.mountProgressiveVideo(stage, asset, { upgrade: true }) : null;
+    }
     function goStage() { if (featured) window.App.navigate("#/watch/" + featured.video_id); }
     stage.addEventListener("click", goStage);
     stage.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goStage(); } });
@@ -169,7 +192,7 @@
     winds.appendChild(chips);
     function buildChips() {
       var present = {};
-      unionLibraryFeed().forEach(function (a) { present[normScene(UI.assetGroup(a))] = true; });
+      homeItems().forEach(function (a) { present[normScene(UI.assetGroup(a))] = true; });
       var keys = sceneOrder.filter(function (k) { return present[k]; });
       chips.innerHTML = "";
       ["all"].concat(keys).forEach(function (key) {
@@ -187,7 +210,7 @@
     sec.appendChild(winds);
     var grid = UI.el("div", { class: "scroll" });
     function filteredFeed() {
-      var list = unionLibraryFeed();
+      var list = homeItems();
       return sceneFilter === "all" ? list : list.filter(function (a) { return normScene(UI.assetGroup(a)) === sceneFilter; });
     }
     var pager = paginate(grid, filteredFeed, { step: 9 });
@@ -196,7 +219,8 @@
       root.appendChild(sec);
       // 生成完成 · 顶部轻柔滑入新卡
       var unsub = MOCK.onAnyTask(function (t) {
-        if (t.status === "succeeded" && t.asset) {
+        if (t && t.status === "succeeded" && t.asset) {
+          if (!homeFeed.some(function (a) { return a.video_id === t.asset.video_id; })) homeFeed.unshift(t.asset);
           if (sceneFilter !== "all" && UI.assetGroup(t.asset) !== sceneFilter) return;
           if (grid.querySelector('[data-id="' + t.asset.video_id + '"]')) return;
           var c = UI.buildCard(t.asset, true, -1);
@@ -206,8 +230,15 @@
         }
       });
       // 首次加载从后端拉真实素材库 + 生成历史，结束后用最新列表重绘长卷。
-      Promise.all([syncBackendFeed(), syncBackendLibrary()]).then(function () { buildChips(); pager.render(); });
+      Promise.all([syncBackendFeed(), syncBackendLibrary()]).then(function (results) {
+        if (disposed) return;
+        homeFeed = results[0] || [];
+        homeLoaded = true;
+        buildChips(); pager.render();
+        setFeatured(homeItems()[0] || null);
+      });
       return function () {
+        disposed = true;
         unsub(); clearInterval(landTimer);
         if (bTimer) clearTimeout(bTimer);
         if (bCount) clearInterval(bCount);
@@ -222,6 +253,7 @@
   window.Pages.generate = function (view) {
     view.innerHTML = "";
     var cleanups = [];
+    var disposed = false;
     var wrap = UI.el("div", { class: "quiet container" });
     var form = UI.el("form", { class: "form" });
     var lead = UI.el("div", { class: "lead" }, [
@@ -239,13 +271,19 @@
     var chips = UI.el("div", { class: "chips", id: "chips" });
     var submitZone = UI.el("div", { class: "submit-zone" });
     var btn = UI.el("button", { class: "btn btn-primary", type: "submit", disabled: "" }, [UI.icon("plus", 20), document.createTextNode("种下这片风景")]);
+    var capabilityStatus = UI.el("div", { class: "capability-status", role: "status", text: "正在确认生成服务状态…" });
+    var retryCapability = UI.el("button", { class: "btn btn-ghost btn-sm capability-retry", type: "button", text: "重新检查生成服务" });
+    retryCapability.style.display = "none";
+    var submitError = UI.el("div", { class: "form-error", role: "alert" });
     var aiBtnLabel = document.createTextNode("AI 帮我挑参考图");
     var aiBtn = UI.el("button", { class: "btn btn-ghost", type: "button" }, [UI.icon("image", 20), aiBtnLabel]);
+    aiBtn.disabled = true;
     submitZone.appendChild(btn); submitZone.appendChild(aiBtn);
     var suggestCard = UI.el("div", { class: "suggest-card", style: "display:none" });
     form.appendChild(ta); form.appendChild(row); form.appendChild(chips);
-    var rp = UI.refPicker({ max: 2 });
-    form.appendChild(rp.el); form.appendChild(submitZone); form.appendChild(suggestCard);
+    var rp = UI.refPicker({ max: 2, library: [] });
+    form.appendChild(rp.el); form.appendChild(submitZone); form.appendChild(capabilityStatus);
+    form.appendChild(retryCapability); form.appendChild(submitError); form.appendChild(suggestCard);
 
     var doneZone = UI.el("div", { class: "generate-done" });
     wrap.appendChild(lead); wrap.appendChild(UI.el("div", { class: "seed-card" }, [form])); wrap.appendChild(doneZone);
@@ -261,12 +299,47 @@
         });
         chips.appendChild(c);
       });
+    }).catch(function () {
+      UI.toast("场景预设暂时不可用，可以手动输入描述");
     });
 
     function syncCount() { var n = (ta.value || "").length; var cc = document.getElementById("charcount"); if (cc) cc.textContent = n + " / 200"; }
-    function syncBtn() { btn.disabled = !(ta.value || "").trim(); }
+    var submitting = false, libraryReady = false, providerReady = false;
+    function syncBtn() { btn.disabled = submitting || !libraryReady || !providerReady || !(ta.value || "").trim(); }
+    function checkCapability() {
+      providerReady = false;
+      capabilityStatus.textContent = "正在确认生成服务状态…";
+      retryCapability.style.display = "none";
+      syncBtn();
+      API.generationCapability().then(function (result) {
+        if (disposed) return;
+        providerReady = result.available === true;
+        capabilityStatus.textContent = providerReady ? "" : "当前未配置视频生成服务，暂时无法提交。";
+        retryCapability.style.display = providerReady ? "none" : "";
+        syncBtn();
+      }).catch(function () {
+        if (disposed) return;
+        capabilityStatus.textContent = "暂时无法确认生成服务状态，请重试。";
+        retryCapability.style.display = "";
+        syncBtn();
+      });
+    }
+    retryCapability.addEventListener("click", checkCapability);
+    checkCapability();
+    API.library({ page: 1, limit: 100 }).then(function (items) {
+      if (disposed) return;
+      rp.setLibrary(items);
+      libraryReady = items.length > 0;
+      aiBtn.disabled = !libraryReady;
+      if (!libraryReady) submitError.textContent = "参考图库暂无素材，暂时无法生成";
+      syncBtn();
+    }).catch(function () {
+      if (disposed) return;
+      submitError.textContent = "参考图库暂时不可用，请稍后再试";
+      syncBtn();
+    });
     ta.addEventListener("input", function () { syncCount(); syncBtn(); if (ta.value.trim()) chips.querySelectorAll(".chip").forEach(function (x) { x.classList.remove("selected"); }); });
-    form.addEventListener("submit", function (e) { e.preventDefault(); var prompt = (ta.value || "").trim(); if (!prompt) return; startGenerate(prompt); });
+    form.addEventListener("submit", function (e) { e.preventDefault(); var prompt = (ta.value || "").trim(); if (!prompt || !libraryReady || !providerReady) return; startGenerate(prompt); });
 
     aiBtn.addEventListener("click", function () {
       var p = (ta.value || "").trim();
@@ -315,8 +388,11 @@
     }
 
     function startGenerate(prompt) {
+      if (submitting) return;
+      submitting = true;
+      submitError.textContent = "正在提交生成请求…";
+      syncBtn();
       var refs = rp.get(); if (!refs.length) refs = rp.fallback();
-      form.style.display = "none"; lead.style.display = "none";
       var ripple = UI.el("div", { class: "ripple" });
       ["ring", "ring", "ring", "core"].forEach(function (c) { ripple.appendChild(UI.el("span", { class: c })); });
       var sw = UI.el("div", { class: "stage-words" });
@@ -330,7 +406,6 @@
         sw,
         UI.el("div", { class: "breathe-sub", text: "不用等，先去别处走走也行。" })
       ]);
-      wrap.appendChild(breathe);
 
       function setStage(stage) {
         if (!stage) return;
@@ -338,15 +413,31 @@
         steps.forEach(function (s, i) { s.classList.remove("done", "current"); if (i < idx) s.classList.add("done"); else if (i === idx) s.classList.add("current"); });
       }
 
+      function showFailure(message, title) {
+        if (disposed) return;
+        breathe.querySelector(".breathe-label").textContent = title || "这次没有生成完成";
+        breathe.querySelector(".breathe-sub").textContent = message || "请稍后再试，已有风景不会受到影响。";
+        doneZone.innerHTML = "";
+        doneZone.appendChild(UI.el("button", { class: "btn btn-primary", type: "button", onclick: function () { window.App.navigate("#/generate"); } }, [UI.icon("refresh-cw", 20), document.createTextNode("重新生成")]));
+        doneZone.classList.add("show");
+      }
+
       API.createGeneration({ prompt: prompt, duration: 10, resolution: "720p", aspect_ratio: "16:9", references: refs }).then(function (acc) {
-        var unsub = null, pollTimer = null, done = false;
-        cleanups.push(function () { if (unsub) unsub(); if (pollTimer) clearInterval(pollTimer); });
-        function finish(asset) {
-          if (done) return; done = true;
+        if (disposed) return;
+        form.style.display = "none"; lead.style.display = "none";
+        wrap.appendChild(breathe);
+        var unsub = null, pollTimer = null, successTimer = null, done = false;
+        var consecutiveErrors = 0, pollDeadline = Date.now() + 7 * 60 * 1000;
+        function clearPoll() { if (pollTimer) clearTimeout(pollTimer); pollTimer = null; }
+        cleanups.push(function () { if (unsub) unsub(); clearPoll(); if (successTimer) clearTimeout(successTimer); });
+        function finish(asset, errorMessage, title) {
+          if (done || disposed) return; done = true;
           if (unsub) unsub();
-          if (pollTimer) clearInterval(pollTimer);
-          if (asset) { try { MOCK.pushGenerated(asset); } catch (e) {} }
-          setTimeout(function () {
+          clearPoll();
+          if (!asset) { showFailure(errorMessage, title); return; }
+          try { MOCK.pushGenerated(asset); } catch (e) {}
+          successTimer = setTimeout(function () {
+            if (disposed) return;
             breathe.querySelector(".breathe-label").textContent = "这片风景已经长好了。";
             breathe.querySelector(".breathe-sub").textContent = "它会在首页静静等你。";
             doneZone.innerHTML = "";
@@ -357,24 +448,87 @@
         }
         function onUpdate(t) { if (!t) return; setStage(t.stage || UI.statusToStage(t.status)); }
         if (acc.backend) {
-          pollTimer = setInterval(function () {
+          function showUnknown(message, loginRequired) {
+            if (done || disposed) return;
+            clearPoll();
+            breathe.querySelector(".breathe-label").textContent = "暂时无法确认生成进度";
+            breathe.querySelector(".breathe-sub").textContent = message;
+            doneZone.innerHTML = "";
+            doneZone.appendChild(UI.el("button", { class: "btn btn-primary", type: "button", onclick: function () {
+              if (disposed) return;
+              if (loginRequired) {
+                if (window.Auth) window.Auth.logout();
+                window.App.navigate("#/login");
+                return;
+              }
+              doneZone.classList.remove("show");
+              breathe.querySelector(".breathe-label").textContent = "正在重新查看生成进度……";
+              breathe.querySelector(".breathe-sub").textContent = "不用重新提交，原任务仍可继续查询。";
+              consecutiveErrors = 0; pollDeadline = Date.now() + 7 * 60 * 1000;
+              pollTask();
+            } }, [UI.icon(loginRequired ? "log-in" : "refresh-cw", 20),
+              document.createTextNode(loginRequired ? "重新登录" : "重新查看进度")]));
+            doneZone.classList.add("show");
+          }
+          function schedulePoll(delay) {
+            if (!done && !disposed) pollTimer = setTimeout(pollTask, delay);
+          }
+          function pollTask() {
+            if (done || disposed) return;
+            pollTimer = null;
+            if (Date.now() >= pollDeadline) {
+              showUnknown("等待时间较长，任务可能仍在后台运行。请稍后重新查看进度。");
+              return;
+            }
             API.getTask(acc.task_id).then(function (t) {
+              if (done || disposed) return;
+              if (!t || !t.status) throw new Error("任务状态暂不可用");
               onUpdate(t);
+              consecutiveErrors = 0;
               if (t && t.status === "succeeded") finish(t.asset);
-              else if (t && t.status === "failed") finish(null);
-            }).catch(function () {});
-          }, 1500);
+              else if (t && t.status === "failed") finish(null, t.error && t.error.message);
+              else if (t.status === "cancelled") finish(null, "任务已取消。", "本次生成已取消");
+              else schedulePoll(1500);
+            }).catch(function (error) {
+              if (done || disposed) return;
+              if (error && error.status === 404) { finish(null, "任务不存在，请重新生成。"); return; }
+              if (error && (error.status === 401 || error.status === 403)) {
+                showUnknown("登录状态可能已失效，请重新登录。原任务仍会在后台继续。", true);
+                return;
+              }
+              consecutiveErrors++;
+              if (consecutiveErrors >= 5) {
+                showUnknown("连续查询失败，任务可能仍在后台运行。请检查网络后重新查看进度。");
+              } else {
+                schedulePoll(Math.min(1500 * Math.pow(2, consecutiveErrors - 1), 10000));
+              }
+            });
+          }
+          pollTask();
         } else {
           unsub = MOCK.subscribe(acc.task_id, function (t) {
             onUpdate(t);
             if (t.status === "succeeded") finish(t.asset);
-            else if (t.status === "failed") finish(null);
+            else if (t.status === "failed") finish(null, t.error && t.error.message);
+            else if (t.status === "cancelled") finish(null, "任务已取消。", "本次生成已取消");
           });
+          if (done && unsub) unsub();
         }
+      }, function (e) {
+        if (disposed) return;
+        submitting = false;
+        if (e && e.code === 2503) {
+          providerReady = false;
+          capabilityStatus.textContent = "当前未配置视频生成服务，暂时无法提交。";
+          retryCapability.style.display = "";
+        }
+        submitError.textContent = (e && e.message) || "提交失败，请稍后再试";
+        syncBtn();
       });
     }
     syncBtn();
     return function () {
+      disposed = true;
       cleanups.forEach(function (f) { try { f(); } catch (e) {} });
       cleanups.length = 0;
     };
@@ -385,6 +539,37 @@
   // ============================================================
   window.Pages = window.Pages || {};
   window.Pages.watch = function (view, params) {
+    var disposed = false, mountedCleanup = null;
+    view.innerHTML = "";
+    if (window.SLOWSCAPE_DEMO_MODE === true) return mountWatch(view, params, unionLibraryFeed());
+    view.appendChild(UI.el("p", { class: "quiet container", role: "status", text: "正在寻找这片风景…" }));
+    API.getVideo(params.id).then(function (asset) {
+      if (!asset) { var missing = new Error("视频不存在"); missing.status = 404; throw missing; }
+      if (asset.video_id !== params.id) throw new Error("视频标识不匹配");
+      return Promise.all([syncBackendLibrary(), syncBackendFeed()]).then(function (results) {
+        return { asset: asset, feed: results[1] || [] };
+      });
+    }).then(function (result) {
+      if (disposed) return;
+      var seen = {}, items = [result.asset].concat(backendLibrary, result.feed).filter(function (a) {
+        if (!a || !a.video_id || seen[a.video_id]) return false;
+        seen[a.video_id] = true;
+        return true;
+      });
+      mountedCleanup = mountWatch(view, params, items);
+    }).catch(function (error) {
+      if (disposed) return;
+      view.innerHTML = "";
+      view.appendChild(UI.el("div", { class: "empty quiet container", role: "alert" }, [
+        UI.el("h2", { text: error && error.status === 404 ? "这片风景暂时走远了" : "风景暂时无法加载" }),
+        UI.el("p", { text: error && error.status === 404 ? "视频不存在，或你没有权限观看。" : "请检查网络后重试。" }),
+        UI.el("button", { class: "btn btn-ghost", type: "button", onclick: function () { window.App.navigate("#/watch/" + encodeURIComponent(params.id)); } }, "重新查看")
+      ]));
+    });
+    return function () { disposed = true; if (mountedCleanup) mountedCleanup(); };
+  };
+
+  function mountWatch(view, params, watchItems) {
     view.innerHTML = "";
     var id = params.id;
     var root = UI.el("div", { class: "watch" });
@@ -450,9 +635,9 @@
     root.addEventListener("keydown", function (e) { if (e.key === "Escape" && whisperOpen) setWhisper(false); });
 
     function bumpPlay(vid) {
-      try { var k = "slowscape.plays", m = JSON.parse(localStorage.getItem(k) || "{}"); m[vid] = (m[vid] || 0) + 1; localStorage.setItem(k, JSON.stringify(m)); return m[vid]; } catch (e) { return 0; }
+      try { var k = MOCK.userKey("plays"); if (!k) return 0; var m = JSON.parse(localStorage.getItem(k) || "{}"); m[vid] = (m[vid] || 0) + 1; localStorage.setItem(k, JSON.stringify(m)); return m[vid]; } catch (e) { return 0; }
     }
-    function getPlay(vid) { try { var m = JSON.parse(localStorage.getItem("slowscape.plays") || "{}"); return m[vid] || 0; } catch (e) { return 0; } }
+    function getPlay(vid) { try { var k = MOCK.userKey("plays"); if (!k) return 0; var m = JSON.parse(localStorage.getItem(k) || "{}"); return m[vid] || 0; } catch (e) { return 0; } }
 
     var roam = null, pacer = null;
     // 程序化星空背景：按场景切换"夜空气氛"键（mood），颜色与星点微染由 CSS .watch.mood-* 类承载。
@@ -485,9 +670,9 @@
         });
       }
     }
-    var cmtLabel = null, currentVideoId = null;
-    // 漫游列表与首页/风景库同源（MOCK.library + MOCK.feedAssets）。下边的 sync 拉回真实生成视频。
-    var items = unionLibraryFeed();
+    var cmtLabel = null, currentVideoId = null, commentRequestId = 0, watchDisposed = false;
+    // 只使用已从后端确认可访问的目标视频及同组素材；演示模式使用本地列表。
+    var items = watchItems;
 
     function showEmpty() {
       stage.appendChild(UI.el("div", { class: "poster", style: "background:var(--surface-warm)" }));
@@ -499,9 +684,10 @@
       ]));
     }
 
-    if (!items.length) { showEmpty(); return function () {}; }
+    var requested = items.find(function (a) { return a.video_id === id; });
+    if (!requested) { showEmpty(); return function () { if (star) star.destroy(); }; }
     // 同主题分组 + 生成时间升序：用户先做 A 后做 B 的自然流。
-    var grp = UI.assetGroup(items.find(function (a) { return a.video_id === id; }) || items[0]);
+    var grp = UI.assetGroup(requested);
     items = items.filter(function (a) { return UI.assetGroup(a) === grp; })
       .sort(function (a, b) { return new Date(a.created_at || 0) - new Date(b.created_at || 0); });
     // 进入即预加载整组候选背景，组内切换零闪（加载视频时把适配的背景图也拉进缓存）
@@ -521,11 +707,6 @@
     // 不再 setTimeout 显示 stage-hint——中央留给风景本身。
     buildPacer();
     buildControls();
-    renderBody(roam.getActiveAsset());
-    setWatchMood(roam.getActiveAsset());
-    // 预热：拉一次后端 feed 同步 MOCK（不重算当前列表，保护 roam 稳定；下次进入自动含新视频）。
-    syncBackendFeed();
-
     // ---- 控制 UI 自动隐藏（沉浸看风景，不被打扰） ----
     var idleTimer = null, UI_HIDDEN = false;
     function showHeroUI() { if (!UI_HIDDEN) return; UI_HIDDEN = false; hero.classList.remove("is-idle"); }
@@ -564,11 +745,11 @@
       var info = UI.el("div", { class: "w-author-info" });
       info.appendChild(UI.el("div", { class: "w-author-name", text: aname }));
       info.appendChild(UI.el("div", { class: "w-author-sub", text: isLib ? "平台精选 · 官方制作" : "这片风景由你生成" }));
-      var fk = "slowscape.follow." + (isLib ? "lib" : (window.Auth && window.Auth.username) || "me");
-      var on = false; try { on = localStorage.getItem(fk) === "1"; } catch (e) {}
+      var fk = MOCK.userKey("follow." + (isLib ? "lib" : "me"));
+      var on = false; try { on = !!fk && localStorage.getItem(fk) === "1"; } catch (e) {}
       var follow = UI.el("button", { class: "w-follow" + (on ? " is-on" : ""), type: "button", text: on ? "已关注" : (isLib ? "关注" : "收藏作者") });
       follow.addEventListener("click", function () {
-        on = !on; try { localStorage.setItem(fk, on ? "1" : "0"); } catch (e) {}
+        on = !on; try { if (fk) localStorage.setItem(fk, on ? "1" : "0"); } catch (e) {}
         follow.classList.toggle("is-on", on);
         follow.textContent = on ? "已关注" : (isLib ? "关注" : "收藏作者");
       });
@@ -625,10 +806,12 @@
 
     function loadComments(a) {
       if (!a || !a.video_id) return;
-      currentVideoId = a.video_id;
+      var videoId = a.video_id, requestId = ++commentRequestId;
+      currentVideoId = videoId;
       cdList.innerHTML = "";
       cdList.appendChild(UI.el("div", { class: "cd-loading", text: "加载中…" }));
-      window.API.comments(currentVideoId).then(function (list) {
+      window.API.comments(videoId).then(function (list) {
+        if (watchDisposed || requestId !== commentRequestId || currentVideoId !== videoId) return;
         cdList.innerHTML = "";
         var arr = Array.isArray(list) ? list : [];
         if (!arr.length) {
@@ -639,6 +822,7 @@
         updateTitleCount(arr.length);
         buildFoot();
       }).catch(function () {
+        if (watchDisposed || requestId !== commentRequestId || currentVideoId !== videoId) return;
         cdList.innerHTML = "";
         cdList.appendChild(UI.el("div", { class: "cd-empty", text: "评论加载失败，请稍后再试" }));
         buildFoot();
@@ -653,17 +837,19 @@
         var send = UI.el("button", { class: "cd-send", type: "button", onclick: function () {
           var v = input.value.trim();
           if (!v) return;
+          var submittedVideoId = currentVideoId;
           send.disabled = true;
-          window.API.postComment(currentVideoId, v).then(function (d) {
+          window.API.postComment(submittedVideoId, v).then(function (d) {
+            if (watchDisposed) return;
             if (d && d.code === 0) {
               input.value = "";
-              loadComments({ video_id: currentVideoId });
+              if (currentVideoId === submittedVideoId) loadComments({ video_id: submittedVideoId });
               UI.toast("评论已发布");
             } else {
               UI.toast((d && d.message) || "评论失败");
             }
             send.disabled = false;
-          }).catch(function () { UI.toast("评论失败，请稍后再试"); send.disabled = false; });
+          }).catch(function () { if (!watchDisposed) UI.toast("评论失败，请稍后再试"); send.disabled = false; });
         } }, [UI.icon("send", 18)]);
         cdFoot.appendChild(input);
         cdFoot.appendChild(send);
@@ -695,7 +881,16 @@
       var fa = roam.getActiveAsset(), fav0 = fa && MOCK.isFavorite(fa.video_id);
       var btnFav = UI.ctrlButton("heart", function () { var a = roam.getActiveAsset(); if (!a) return; MOCK.toggleFavorite(a); var f = MOCK.isFavorite(a.video_id); btnFav.classList.toggle("fav-on", f); UI.toast(f ? "已收进我的风景库" : "已移出收藏"); }, fav0);
       if (fav0) btnFav.classList.add("fav-on");
-      var btnDl = UI.ctrlButton("download", function () { var a = roam.getActiveAsset(); if (!a || !a.master) return; var d = document.createElement("a"); d.href = a.master; d.download = (a.title || "slowscape") + ".mp4"; d.click(); UI.toast("视频下载中…"); resetIdle(); });
+      var btnDl = UI.ctrlButton("download", function () {
+        var a = roam.getActiveAsset(); if (!a || !a.master) return;
+        UI.ensureFreshMedia(a, true).then(function () {
+          var d = document.createElement("a");
+          d.href = a.master;
+          d.download = (a.title || "slowscape") + ".mp4";
+          d.click();
+          UI.toast("视频下载中…"); resetIdle();
+        }).catch(function () { UI.toast("下载地址刷新失败，请稍后重试"); });
+      });
       var btnFs = UI.ctrlButton("maximize", function () { if (!document.fullscreenElement) { (root.requestFullscreen || root.webkitRequestFullscreen || function () {}).call(root); } else if (document.exitFullscreen) { document.exitFullscreen(); } });
       btnWhisper = UI.ctrlButton("message-circle", function () { setWhisper(!whisperOpen); });
       btnWhisper.setAttribute("aria-label", "耳语");
@@ -703,7 +898,7 @@
       [grp([btnPlay]), grp([btnPrev, btnNext]), grp([btnFav, btnWhisper, btnDl]), grp([btnFs])].forEach(function (g) { controls.appendChild(g); });
     }
 
-    return function () { if (roam) roam.destroy(); if (pacer) pacer.stop(); if (star) star.destroy(); };
+    return function () { watchDisposed = true; commentRequestId++; if (roam) roam.destroy(); if (pacer) pacer.stop(); if (star) star.destroy(); };
   };
 
   // ============================================================
