@@ -16,7 +16,8 @@ import static org.mockito.Mockito.*;
 class MediaCleanupServiceTest {
     private final MediaCleanupRepo jobs = mock(MediaCleanupRepo.class);
     private final GeneratedMediaStorage storage = mock(GeneratedMediaStorage.class);
-    private final MediaCleanupService cleanup = new MediaCleanupService(jobs, storage);
+    private final com.slowscape.repo.VideoAssetRepo assets = mock(com.slowscape.repo.VideoAssetRepo.class);
+    private final MediaCleanupService cleanup = new MediaCleanupService(jobs, storage, assets);
 
     @Test
     void storageFailureKeepsJobForLaterRetry() {
@@ -50,5 +51,17 @@ class MediaCleanupServiceTest {
         when(jobs.findById("video-3")).thenThrow(new IllegalStateException("database unavailable"));
 
         assertDoesNotThrow(() -> cleanup.cleanNow("video-3"));
+    }
+    @Test
+    void reservedObjectReferencedBySuccessfulAssetIsNeverDeleted() {
+        var job=new MediaCleanupEntity("kept","s3://bucket/generated/kept.mp4");
+        var asset=new com.slowscape.entity.VideoAssetEntity();asset.setMaster(job.getStoredObject());
+        when(jobs.findById("kept")).thenReturn(Optional.of(job));when(assets.findById("kept")).thenReturn(Optional.of(asset));
+        cleanup.cleanNow("kept");verify(storage,never()).delete(any());verify(jobs).deleteById("kept");
+    }
+    @Test
+    void uploadReservationIsDurableAndDelayed() {
+        cleanup.reserve("pending","s3://bucket/generated/pending.mp4");
+        verify(jobs).saveAndFlush(argThat(job->job.getVideoId().equals("pending") && job.getNextAttemptAt().isAfter(Instant.now().plusSeconds(3000))));
     }
 }

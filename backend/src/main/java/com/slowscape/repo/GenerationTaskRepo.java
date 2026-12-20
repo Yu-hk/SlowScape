@@ -11,6 +11,14 @@ import java.util.Optional;
 import java.time.Instant;
 
 public interface GenerationTaskRepo extends JpaRepository<GenerationTaskEntity, String> {
+    org.springframework.data.domain.Page<GenerationTaskEntity> findByOwnerId(String ownerId, org.springframework.data.domain.Pageable pageable);
+    long countByOwnerIdAndBudgetCreatedAtAfter(String ownerId, Instant after);
+    long countByStatusIn(Collection<String> statuses);
+    @Query("select coalesce(sum(t.reservedSeconds),0) from GenerationTaskEntity t where t.budgetCreatedAt >= :since and (:owner is null or t.ownerId = :owner)")
+    long reservedSince(@Param("owner") String owner, @Param("since") Instant since);
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update GenerationTaskEntity t set t.status = 'processing' where t.taskId = :id and t.status = 'queued'")
+    int claimSubmission(@Param("id") String id);
     long countByOwnerIdAndStatusIn(String ownerId, Collection<String> statuses);
     Optional<GenerationTaskEntity> findByTaskIdAndOwnerId(String taskId, String ownerId);
     Optional<GenerationTaskEntity> findByOwnerIdAndIdempotencyKey(String ownerId, String idempotencyKey);
@@ -20,7 +28,7 @@ public interface GenerationTaskRepo extends JpaRepository<GenerationTaskEntity, 
             update GenerationTaskEntity t
                set t.status = 'processing', t.provider = :provider,
                    t.providerTaskId = :providerTaskId, t.updatedAt = :updatedAt
-             where t.taskId = :taskId and t.status = 'queued'
+             where t.taskId = :taskId and (t.status = 'queued' or (t.status = 'processing' and t.providerTaskId is null))
             """)
     int markProcessing(@Param("taskId") String taskId,
                        @Param("provider") String provider,

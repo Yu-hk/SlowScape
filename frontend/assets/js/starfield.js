@@ -317,7 +317,9 @@
       if (running) raf = requestAnimationFrame(draw);
     }
 
+    var destroyed = false;
     function start() {
+      if (destroyed) return;
       if (reduced) { draw(0); return; }
       if (running) return;
       running = true;
@@ -325,7 +327,7 @@
     }
     function stop() { running = false; if (raf) cancelAnimationFrame(raf); raf = null; }
     function setTint(p) {
-      if (!p) return;
+      if (destroyed || !p) return;
       if (typeof p.r === "number") pal.star = { r: p.r, g: p.g, b: p.b };
       if (p.star) pal.star = p.star;
       if (p.nebula) pal.nebula = p.nebula;
@@ -335,13 +337,15 @@
     }
 
     var rt = null;
-    window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(resize, 150); });
-    document.addEventListener("visibilitychange", function () { if (document.hidden) stop(); else start(); });
+    function onResize() { if (destroyed) return; clearTimeout(rt); rt = setTimeout(function () { if (!destroyed) resize(); }, 150); }
+    function onVisibility() { if (document.hidden) stop(); else start(); }
+    window.addEventListener("resize", onResize);
+    document.addEventListener("visibilitychange", onVisibility);
 
     resize();
     start();
 
-    return { setTint: setTint, start: start, stop: stop, destroy: function () { stop(); } };
+    return { setTint: setTint, start: start, stop: stop, destroy: function () { destroyed = true; stop(); clearTimeout(rt); window.removeEventListener("resize", onResize); document.removeEventListener("visibilitychange", onVisibility); } };
   }
 
   window.Starfield = { mount: mount };

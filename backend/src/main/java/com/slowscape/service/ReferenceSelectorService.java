@@ -75,7 +75,7 @@ public class ReferenceSelectorService {
         r.put("start", chosen.isEmpty() ? null : chosen.get(0));
         r.put("end", chosen.size() > 1 ? chosen.get(1) : null);
         r.put("references", chosen);
-        r.put("strategy", embedding.isConfigured() ? "embedding" : "fallback");
+        r.put("strategy", embedding.isConfigured() ? "semantic-with-local-fallback" : "local-scene-match");
         r.put("reason", chosen.size() > 1
                 ? "基于素材库挑选起始景与互补过渡景，让画面在参考图之间自然演变"
                 : "素材库暂无足够素材，将使用单图生成");
@@ -90,7 +90,8 @@ public class ReferenceSelectorService {
             String p = embedding.searchByText(prompt, null);
             if (p != null) return p;
         }
-        return items.get(new Random().nextInt(items.size())).getPoster();
+        return items.stream().sorted(Comparator.<VideoAsset>comparingInt(a -> localScore(a,prompt)).reversed()
+                .thenComparing(VideoAsset::getPoster)).findFirst().map(VideoAsset::getPoster).orElse(null);
     }
 
     private String pickComplementary(String startPoster, String prompt) {
@@ -111,20 +112,30 @@ public class ReferenceSelectorService {
             if (match != null && !match.equals(startPoster)) return match;
         }
 
-        // fallback：挑一张场景标签与起始图不同的库素材
-        List<VideoAsset> items = library.allItems();
-        for (VideoAsset a : items) {
-            if (a.getPoster().equals(startPoster)) continue;
-            if (startAsset != null && startAsset.getScene_tags() != null && a.getScene_tags() != null
-                    && !a.getScene_tags().stream().anyMatch(startAsset.getScene_tags()::contains)) {
-                return a.getPoster();
-            }
-        }
-        // 再退一步：任意不同的图
-        for (VideoAsset a : items) {
-            if (!a.getPoster().equals(startPoster)) return a.getPoster();
-        }
-        return null;
+        // Stay within the requested scene where possible; deterministic ties make previews repeatable.
+        return library.allItems().stream().filter(a -> !a.getPoster().equals(startPoster))
+                .sorted(Comparator.<VideoAsset>comparingInt(a -> localScore(a,concept)
+                        + (startAsset != null && sharesScene(a,startAsset) ? 5 : 0)).reversed()
+                        .thenComparing(VideoAsset::getPoster))
+                .findFirst().map(VideoAsset::getPoster).orElse(null);
+    }
+
+    private static boolean sharesScene(VideoAsset a,VideoAsset b) {
+        return a.getScene_tags()!=null && b.getScene_tags()!=null
+                && a.getScene_tags().stream().anyMatch(b.getScene_tags()::contains);
+    }
+    static int localScore(VideoAsset a,String prompt) {
+        String text=java.text.Normalizer.normalize(prompt==null?"":prompt,java.text.Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        Map<String,List<String>> scenes=Map.of(
+            "rainy_forest",List.of("雨","林","森","苔","竹","forest","rain"),
+            "dusk_coast",List.of("海","岸","浪","滩","coast","sea","ocean"),
+            "snowy_pine",List.of("雪","松","霜","snow","pine"),
+            "misty_wheat",List.of("麦","田","草","原","wheat","field"));
+        int score=0;
+        for(var entry:scenes.entrySet()) if(a.getScene_tags()!=null && a.getScene_tags().contains(entry.getKey()))
+            for(String term:entry.getValue()) if(text.contains(term)) score+=10;
+        if(a.getKey_elements()!=null) for(String element:a.getKey_elements()) if(text.contains(element.toLowerCase(Locale.ROOT))) score+=3;
+        return score;
     }
 
     /** 构造 r2v 专用过渡 prompt（供 preview 与 provider 共用语义）。 */
@@ -133,7 +144,7 @@ public class ReferenceSelectorService {
         String suffix = config.get("prompt.happyhorse.suffix", "，舒缓宁静、缓慢流动、自然过渡、电影感");
         String r2vSuffix = config.get("prompt.happyhorse.r2v.suffix", "，画面在参考图之间缓缓自然过渡、同一景有机生长");
         String base = (raw == null || raw.isBlank()) ? empty : raw.trim();
-        return base + suffix + r2vSuffix;
+        return (base + r2vSuffix).substring(0, Math.min(200,(base + r2vSuffix).length()));
     }
 
     private static List<String> clean(List<String> refs) {

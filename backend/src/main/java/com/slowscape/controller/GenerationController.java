@@ -46,7 +46,7 @@ public class GenerationController {
 
     @GetMapping("/generation-capability")
     public ResponseEntity<ApiResponse<Map<String, Object>>> generationCapability() {
-        return ResponseEntity.ok(ApiResponse.ok(Map.of("available", generation.isAvailable("standard"))));
+        return ResponseEntity.ok(ApiResponse.ok(Map.of("available", generation.isAvailable("standard"), "demo", generation.isMockEnabled())));
     }
 
     @PostMapping("/generate")
@@ -75,6 +75,9 @@ public class GenerationController {
         if (result.status() == GenerationPersistenceService.CreationStatus.LIMIT_REACHED)
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                     .body(ApiResponse.fail(2409, "同时进行中的任务过多，请稍候"));
+        if (result.status() == GenerationPersistenceService.CreationStatus.BUDGET_REACHED)
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                    .body(ApiResponse.fail(2410, "提交频率、每日生成预算或全站容量已达到上限，请稍后再试"));
         if (result.status() == GenerationPersistenceService.CreationStatus.CONFLICT)
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiResponse.fail(2408, "Idempotency-Key 已用于不同的生成请求"));
@@ -93,6 +96,12 @@ public class GenerationController {
             return ResponseEntity.unprocessableEntity().body(ApiResponse.fail(2003, "内容未通过安全审核"));
         }
         return ResponseEntity.ok(ApiResponse.ok(generation.suggestReferences(prompt)));
+    }
+
+    @GetMapping("/tasks")
+    public ResponseEntity<ApiResponse<Map<String,Object>>> tasks(@AuthenticationPrincipal AuthService.UserProfile profile,
+            @RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int limit) {
+        return ResponseEntity.ok(ApiResponse.ok(generation.listTasks(profile.id(),page,limit)));
     }
 
     @GetMapping("/tasks/{taskId}")

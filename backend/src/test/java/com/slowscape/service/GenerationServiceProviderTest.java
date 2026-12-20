@@ -205,17 +205,60 @@ class GenerationServiceProviderTest {
         }
     }
 
+    @Test
+    void capabilityRequiresArchiveAsWellAsProvider() {
+        setupProvider();
+        assertThat(generation.isAvailable("standard")).isFalse();
+        when(mediaStorage.isReady()).thenReturn(true);
+        assertThat(generation.isAvailable("standard")).isTrue();
+    }
+    @Test
+    void cancelledQueueNeverSubmitsToProvider() throws Exception {
+        setupProvider();
+        GenerationTaskEntity task=new GenerationTaskEntity();task.setStatus("cancelled");
+        when(taskRepo.findById(anyString())).thenReturn(Optional.of(task));
+        generation.createTask("owner","森林",10,"720p","standard","16:9",List.of(),null,3);
+        ScheduledThreadPoolExecutor scheduler=(ScheduledThreadPoolExecutor)ReflectionTestUtils.getField(generation,"scheduler");
+        scheduler.submit(()->{}).get(1,TimeUnit.SECONDS);
+        verify(provider,after(100).never()).submit(anyString(),anyList(),anyString(),anyString(),anyString());
+    }
+    @Test
+    void lostCompletionUsesDurableCleanupInsteadOfBestEffortDelete() throws Exception {
+        setupProvider();
+        GenerationTaskEntity task=new GenerationTaskEntity();task.setStatus("processing");
+        when(taskRepo.findById(anyString())).thenReturn(Optional.of(task));
+        when(provider.submit(anyString(),anyList(),anyString(),anyString(),anyString())).thenReturn("upstream");
+        when(provider.getPollInterval()).thenReturn(20L);when(provider.getPollTimeout()).thenReturn(60000L);
+        when(provider.poll("upstream")).thenReturn(new VideoProvider.PollResult("succeeded","https://example.test/video.mp4"));
+        when(mediaStorage.archive(anyString(),anyString())).thenReturn("s3://test/generated/x.mp4");
+        when(persistence.complete(any(),any())).thenReturn(false);
+        generation.createTask("owner","森林",10,"720p","standard","16:9",List.of(),null,3);
+        verify(mediaCleanup,timeout(1500)).cleanNow(anyString());
+        var order=inOrder(mediaCleanup,mediaStorage);order.verify(mediaCleanup).reserve(anyString(),nullable(String.class));order.verify(mediaStorage).archive(anyString(),anyString());
+        verify(mediaStorage,never()).delete(anyString());
+    }
+
+    @Test
+    void anonymousCannotReadLegacyUnownedGeneratedAssets() {
+        var asset=new com.slowscape.entity.VideoAssetEntity();asset.setVideoId("legacy");asset.setSource("happyhorse");
+        when(assetRepo.findById("legacy")).thenReturn(Optional.of(asset));
+        assertThat(generation.getVideo("legacy",null)).isNull();
+        assertThat(generation.getVideo("legacy","alice")).isNull();
+        asset.setSource("library");assertThat(generation.getVideo("legacy",null)).isNotNull();
+    }
+
     private void setupProvider() {
         when(router.selectProvider("standard")).thenReturn(provider);
         when(provider.name()).thenReturn("happyhorse");
         when(provider.isConfigured()).thenReturn(true);
         when(config.get("happyhorse.model", "happyhorse-1.1-i2v")).thenReturn("happyhorse-1.1-i2v");
         when(persistence.createLimited(any(GenerationTask.class), anyString(), nullable(String.class),
-                anyString(), anyInt())).thenAnswer(invocation -> {
+                anyString(), anyInt(), anyInt())).thenAnswer(invocation -> {
             GenerationTask task = invocation.getArgument(0);
             return new GenerationPersistenceService.CreationResult(
                     GenerationPersistenceService.CreationStatus.CREATED, task.getTask_id(), task.getStatus());
         });
+        when(persistence.claimSubmission(anyString())).thenReturn(true);
         when(persistence.markProcessing(any())).thenReturn(true);
         when(persistence.markFailed(any())).thenReturn(true);
     }

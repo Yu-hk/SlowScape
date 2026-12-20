@@ -80,6 +80,7 @@
       pendingWatchHash = null;
       this.navigate(target);
     },
+    requireLogin: function (target) { pendingWatchHash = target || location.hash; this.navigate("#/login"); },
     setTheme: applyTheme, getTheme: getTheme
   };
 
@@ -108,13 +109,12 @@
       location.hash = "#/";
       return;
     }
-    // watch 页需登录：未登录强制跳登录页（登录后可再进入）
-    if (route.name === "watch" && window.Auth && !window.Auth.isLoggedIn()) {
-      pendingWatchHash = location.hash;
-      location.hash = "#/login";
-      return;
+    // 精选素材可匿名观看；个人风景册与生成需要登录。
+    if ((route.name === "generate" || route.name === "mine") && window.Auth && !window.Auth.isLoggedIn()) {
+      pendingWatchHash = location.hash; location.hash = "#/login"; return;
     }
     if (current && current.cleanup) { try { current.cleanup(); } catch (e) {} }
+    if (UI.releaseCards) UI.releaseCards(view);
     view.innerHTML = "";
     document.body.classList.remove("watch-mode");
 
@@ -142,11 +142,13 @@
     applyTheme(getTheme());
     updateBreath();
     MOCK.onAnyTask(updateBreath);
+
     function finishBoot(wasLoggedIn, stillLoggedIn) {
+      if (stillLoggedIn && window.Tasks) window.Tasks.start();
       window.addEventListener("hashchange", render);
       if (wasLoggedIn && !stillLoggedIn) location.hash = "#/login";
       else if (!location.hash || location.hash === "#" || location.hash === "#/") {
-        location.hash = stillLoggedIn ? "#/" : "#/login";
+        location.hash = "#/";
       }
       render();
     }

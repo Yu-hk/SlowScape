@@ -66,7 +66,7 @@
 
     register: function (username, email, password) {
       return authReq("/register", { method: "POST", body: { username: username, email: email, password: password } }).then(function (d) {
-        if (d.code === 0 && d.data) { saveToken(d.data); currentUser = d.data.user; updateNav(); return currentUser; }
+        if (d.code === 0 && d.data) { saveToken(d.data); currentUser = d.data.user; updateNav(); if (window.Tasks) window.Tasks.start(); return currentUser; }
         throw new Error(d.message || "注册失败");
       }).catch(function (e) {
         if (window.SLOWSCAPE_DEMO_MODE === true && e && e.offline) return createMockSession((username || "访客").trim().slice(0, 16) || "访客");
@@ -75,14 +75,14 @@
     },
     login: function (login, password) {
       return authReq("/login", { method: "POST", body: { login: login, password: password } }).then(function (d) {
-        if (d.code === 0 && d.data) { saveToken(d.data); currentUser = d.data.user; updateNav(); return currentUser; }
+        if (d.code === 0 && d.data) { saveToken(d.data); currentUser = d.data.user; updateNav(); if (window.Tasks) window.Tasks.start(); return currentUser; }
         throw new Error(d.message || "账号或密码错误");
       }).catch(function (e) {
         if (window.SLOWSCAPE_DEMO_MODE === true && e && e.offline) return createMockSession((login || "访客").trim().slice(0, 16) || "访客");
         throw e;
       });
     },
-    logout: function () { clearToken(); currentUser = null; updateNav(); if (window.App) window.App.navigate("#/"); },
+    logout: function () { if (window.Tasks) window.Tasks.reset(); clearToken(); currentUser = null; updateNav(); if (window.App) window.App.navigate("#/"); },
     me: function () { return authReq("/me"); },
     validateSession: function () {
       if (!currentUser || !token()) {
@@ -134,11 +134,11 @@
     var brand = UI.el("div", { class: "auth-brand" });
     brand.appendChild(UI.el("div", { class: "auth-brand__mark", text: "慢境 · SlowScape" }));
     brand.appendChild(UI.el("h1", { class: "auth-brand__title", text: "把风景，慢慢看完" }));
-    brand.appendChild(UI.el("p", { class: "auth-brand__sub", text: "用你的呼吸节奏，把一张照片长成一段缓慢流动的电影。" }));
+    brand.appendChild(UI.el("p", { class: "auth-brand__sub", text: "从一句景色描述和精选参考图，种下一片缓慢流动的风景。" }));
     var feats = UI.el("ul", { class: "auth-brand__feats" });
     [
       ["舒缓生成", "由静到动，自然过渡，不抢眼"],
-      ["素材常驻", "你生成的风景永久留在云上"],
+      ["素材常驻", "生成作品保存在当前服务的媒体存储中"],
       ["极简操作", "一句话，一片流动的风景"]
     ].forEach(function (f) {
       feats.appendChild(UI.el("li", {}, [
@@ -191,7 +191,8 @@
     var submitBtn = UI.el("button", { class: "btn btn-primary", type: "submit", style: "width:100%", text: "登录" });
     form.appendChild(inpLogin); form.appendChild(inpPass); form.appendChild(err); form.appendChild(submitBtn);
     form.appendChild(UI.el("div", { class: "form-foot", style: "text-align:center;margin-top:16px" }, [
-      UI.el("a", { class: "link", href: "#/register", text: "还没有账号？注册" })
+      UI.el("a", { class: "link", href: "#/register", text: "还没有账号？注册" }),
+      UI.el("a", { class: "link", href: "#/", text: "先去看看精选风景" })
     ]));
     wrap.appendChild(form);
     // 卡片底部小呼吸点（去掉重复文案，只留视觉痕迹）

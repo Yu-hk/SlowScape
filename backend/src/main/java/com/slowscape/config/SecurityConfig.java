@@ -32,7 +32,7 @@ public class SecurityConfig {
                                 "/api/v1/admin/login", "/healthz", "/actuator/health").permitAll()
                         .requestMatchers("/api/v1/admin/**", "/api/v1/config/**").hasRole("ADMIN")
                         .requestMatchers(org.springframework.http.HttpMethod.GET,
-                                "/api/v1/videos/library", "/api/v1/videos/*/comments").permitAll()
+                                "/api/v1/videos/library", "/api/v1/videos/library/*", "/api/v1/videos/*/comments").permitAll()
                         .requestMatchers("/api/**").authenticated()
                         .anyRequest().permitAll())
                 .exceptionHandling(ex -> ex

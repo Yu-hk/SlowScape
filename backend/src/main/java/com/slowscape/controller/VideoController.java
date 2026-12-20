@@ -22,11 +22,13 @@ public class VideoController {
     private final LibraryService library;
     private final GenerationService generation;
     private final CommentRepo commentRepo;
+    private final com.slowscape.service.FavoriteService favorites;
 
-    public VideoController(LibraryService library, GenerationService generation, CommentRepo commentRepo) {
+    public VideoController(LibraryService library, GenerationService generation, CommentRepo commentRepo, com.slowscape.service.FavoriteService favorites) {
         this.library = library;
         this.generation = generation;
         this.commentRepo = commentRepo;
+        this.favorites = favorites;
     }
 
     @GetMapping("/library")
@@ -36,6 +38,38 @@ public class VideoController {
             @RequestParam(required = false) String scene,
             @RequestParam(defaultValue = "recent") String sort) {
         return ResponseEntity.ok(ApiResponse.ok(library.list(page, Math.min(100, limit), scene, sort)));
+    }
+
+    @GetMapping("/library/{videoId}")
+    public ResponseEntity<ApiResponse<VideoAsset>> publicVideo(@PathVariable String videoId) {
+        VideoAsset asset = generation.getVideo(videoId, null);
+        return asset == null ? ResponseEntity.status(404).body(ApiResponse.fail(4040,"视频不存在")) : ResponseEntity.ok(ApiResponse.ok(asset));
+    }
+    @GetMapping("/favorites")
+    public ResponseEntity<ApiResponse<Map<String,Object>>> favorites(@AuthenticationPrincipal AuthService.UserProfile user,
+            @RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="100") int limit) {
+        return ResponseEntity.ok(ApiResponse.ok(favorites.list(user.id(),page,limit)));
+    }
+    @PutMapping("/{videoId}/favorite")
+    public ResponseEntity<ApiResponse<Map<String,Object>>> favorite(@PathVariable String videoId,@AuthenticationPrincipal AuthService.UserProfile user) {
+        return favoriteResult(favorites.set(user.id(),videoId,true),videoId,true);
+    }
+    @DeleteMapping("/{videoId}/favorite")
+    public ResponseEntity<ApiResponse<Map<String,Object>>> unfavorite(@PathVariable String videoId,@AuthenticationPrincipal AuthService.UserProfile user) {
+        return favoriteResult(favorites.set(user.id(),videoId,false),videoId,false);
+    }
+    private ResponseEntity<ApiResponse<Map<String,Object>>> favoriteResult(boolean found,String id,boolean enabled) {
+        return found ? ResponseEntity.ok(ApiResponse.ok(Map.of("video_id",id,"favorite",enabled)))
+                : ResponseEntity.status(404).body(ApiResponse.fail(4040,"视频不存在"));
+    }
+    @PatchMapping("/{videoId}")
+    public ResponseEntity<ApiResponse<Map<String,Object>>> rename(@PathVariable String videoId,@RequestBody Map<String,String> body,
+            @AuthenticationPrincipal AuthService.UserProfile user) {
+        String supplied=body.get("title");
+        String title=supplied==null ? "" : supplied.trim();
+        if(title.isBlank() || title.length()>128) return ResponseEntity.badRequest().body(ApiResponse.fail(4001,"名称需为1～128字符"));
+        return generation.renameVideo(videoId,user.id(),title) ? ResponseEntity.ok(ApiResponse.ok(Map.of("video_id",videoId,"title",title)))
+                : ResponseEntity.status(404).body(ApiResponse.fail(4040,"视频不存在或无权修改"));
     }
 
     @GetMapping("/feed")

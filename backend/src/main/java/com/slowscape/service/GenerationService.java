@@ -73,8 +73,10 @@ public class GenerationService {
         this.mockEnabled = mockEnabled;
     }
 
+    public boolean isMockEnabled() { return mockEnabled; }
+
     public boolean isAvailable(String qualityTier) {
-        return mockEnabled || router.selectProvider(qualityTier) != null;
+        return mockEnabled || (router.selectProvider(qualityTier) != null && mediaStorage.isReady());
     }
 
     /** 创建并调度生成任务。自动补全尾帧（仅对需要首尾帧的模型）。 */
@@ -111,7 +113,7 @@ public class GenerationService {
         }
 
         // 存 task 到 DB
-        var result = persistence.createLimited(task, ownerId, idempotencyKey, requestHash, maxActive);
+        var result = persistence.createLimited(task, ownerId, idempotencyKey, requestHash, maxActive, duration);
         if (result.status() != GenerationPersistenceService.CreationStatus.CREATED) return result;
         metrics.recordTaskCreated();
         schedule(task, duration, resolution, qualityTier, aspectRatio, references);
@@ -164,6 +166,7 @@ public class GenerationService {
                               String resolution, String aspectRatio, List<String> references) {
         scheduler.submit(() -> {
             try {
+                if (isTerminalInDb(task.getTask_id()) || !persistence.claimSubmission(task.getTask_id())) return;
                 String providerTaskId = provider.submit(task.getPrompt(), references,
                         String.valueOf(duration), resolution, aspectRatio);
                 task.setProvider(provider.name()); task.setProvider_task_id(providerTaskId);
@@ -253,7 +256,10 @@ public class GenerationService {
         try {
             if (isTerminalInDb(task.getTask_id())) return;
             VideoAsset asset = buildAssetFromProvider(task, duration, resolution, references, providerName);
-            String stored = mediaStorage.archive(asset.getVideo_id(), videoUrl);
+            mediaCleanup.reserve(asset.getVideo_id(), mediaStorage.objectReference(asset.getVideo_id()));
+            String stored;
+            try { stored = mediaStorage.archive(asset.getVideo_id(), videoUrl); }
+            catch (Exception error) { mediaCleanup.cleanNow(asset.getVideo_id()); throw error; }
             asset.setPreview(stored);
             asset.setMaster(stored);
             task.setStatus("succeeded");
@@ -266,7 +272,8 @@ public class GenerationService {
                     metrics.recordTaskSucceeded();
                 }
             } finally {
-                if (!completed) mediaStorage.delete(stored);
+                if (completed) mediaCleanup.release(asset.getVideo_id());
+                else mediaCleanup.cleanNow(asset.getVideo_id());
             }
         } catch (Exception e) {
             log.warn("[generation] 视频归档失败: {}", e.getMessage());
@@ -326,11 +333,8 @@ public class GenerationService {
         VideoAsset a = new VideoAsset();
         a.setVideo_id(UUID.randomUUID().toString());
         a.setTitle(title);
-        if (references != null && !references.isEmpty()) a.setPoster(references.get(0));
-        else {
-            VideoAsset fallback = library.pickByScene(null);
-            if (fallback != null) a.setPoster(fallback.getPoster());
-        }
+        // Browser cards display a paused frame from the actual video, not a reference photo.
+        a.setPoster(null);
         a.setDuration(duration > 0 ? duration : 5);
         a.setWidth(1920); a.setHeight(1080);
         a.setResolution(resolution != null ? resolution : "1080p");
@@ -351,6 +355,13 @@ public class GenerationService {
     }
 
     // ---- query ----
+    public boolean renameVideo(String videoId,String owner,String title) { return persistence.rename(videoId,owner,title); }
+    public Map<String,Object> listTasks(String owner,int page,int limit) {
+        var pg=taskRepo.findByOwnerId(owner,org.springframework.data.domain.PageRequest.of(Math.max(0,page-1),Math.max(1,Math.min(100,limit)),
+                org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC,"createdAt")));
+        return Map.of("items",pg.getContent().stream().map(e->getTask(e.getTaskId(),owner)).toList(),"has_more",pg.hasNext(),"page",pg.getNumber()+1,"total",pg.getTotalElements());
+    }
+
     public GenerationTask getTask(String taskId, String ownerId) {
         return taskRepo.findByTaskIdAndOwnerId(taskId, ownerId).map(e -> {
             GenerationTask t = e.toModel();
@@ -376,7 +387,7 @@ public class GenerationService {
 
     public VideoAsset getVideo(String videoId, String ownerId) {
         return assetRepo.findById(videoId)
-                .filter(e -> "library".equals(e.getSource()) || Objects.equals(ownerId, e.getOwnerId()))
+                .filter(e -> "library".equals(e.getSource()) || (ownerId != null && Objects.equals(ownerId, e.getOwnerId())))
                 .map(VideoAssetEntity::toModel).map(this::playable).orElse(null);
     }
 

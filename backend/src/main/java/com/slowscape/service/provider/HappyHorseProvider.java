@@ -205,7 +205,8 @@ public class HappyHorseProvider implements VideoProvider {
         String r2vSuffix = config.get("prompt.happyhorse.r2v.suffix", "，画面在参考图之间缓缓自然过渡、同一景有机生长");
         if (raw == null || raw.isBlank()) return empty + r2vSuffix;
         String trimmed = raw.trim();
-        return trimmed + suffix + (currentModel().contains("r2v") ? r2vSuffix : "");
+        return trimmed + (trimmed.contains(suffix) ? "" : suffix)
+                + (currentModel().contains("r2v") && !trimmed.contains(r2vSuffix) ? r2vSuffix : "");
     }
 
 }

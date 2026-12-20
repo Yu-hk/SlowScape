@@ -32,24 +32,33 @@ public class GenerationPersistenceService {
     private final CommentRepo commentRepo;
     private final UserRepo userRepo;
     private final MediaCleanupRepo cleanupRepo;
+    private final com.slowscape.repo.FavoriteRepo favorites;
+    private final com.slowscape.repo.GenerationBudgetRepo budgetRepo;
+    @org.springframework.beans.factory.annotation.Value("${slowscape.generation.user-minute-limit:3}") private int userMinuteLimit = 3;
+    @org.springframework.beans.factory.annotation.Value("${slowscape.generation.user-daily-seconds:300}") private int userDailySeconds = 300;
+    @org.springframework.beans.factory.annotation.Value("${slowscape.generation.global-daily-seconds:3000}") private int globalDailySeconds = 3000;
+    @org.springframework.beans.factory.annotation.Value("${slowscape.generation.global-active-limit:20}") private int globalActiveLimit = 20;
     private final String workerId = UUID.randomUUID().toString();
 
     public GenerationPersistenceService(GenerationTaskRepo taskRepo, VideoAssetRepo assetRepo,
-                                        CommentRepo commentRepo, UserRepo userRepo, MediaCleanupRepo cleanupRepo) {
+                                        CommentRepo commentRepo, UserRepo userRepo, MediaCleanupRepo cleanupRepo, com.slowscape.repo.GenerationBudgetRepo budgetRepo, com.slowscape.repo.FavoriteRepo favorites) {
         this.taskRepo = taskRepo;
         this.assetRepo = assetRepo;
         this.commentRepo = commentRepo;
         this.userRepo = userRepo;
         this.cleanupRepo = cleanupRepo;
+        this.budgetRepo = budgetRepo;
+        this.favorites = favorites;
     }
 
-    public enum CreationStatus { CREATED, REPLAYED, CONFLICT, LIMIT_REACHED }
+    public enum CreationStatus { CREATED, REPLAYED, CONFLICT, LIMIT_REACHED, BUDGET_REACHED }
     public record CreationResult(CreationStatus status, String taskId, String taskStatus) {}
 
     /** 用户行锁串行化同一用户的限额检查与任务创建；唯一索引再兜底幂等键。 */
     @Transactional
     public CreationResult createLimited(GenerationTask task, String ownerId, String idempotencyKey,
-                                        String requestHash, int maxActive) {
+                                        String requestHash, int maxActive, int requestedSeconds) {
+        if (budgetRepo.lockGlobal().isEmpty()) throw new IllegalStateException("生成预算未初始化");
         if (userRepo.lockById(ownerId).isEmpty()) throw new IllegalStateException("用户不存在");
         if (idempotencyKey != null) {
             var existing = taskRepo.findByOwnerIdAndIdempotencyKey(ownerId, idempotencyKey);
@@ -63,7 +72,15 @@ public class GenerationPersistenceService {
         if (taskRepo.countByOwnerIdAndStatusIn(ownerId, List.of("queued", "processing")) >= maxActive)
             return new CreationResult(CreationStatus.LIMIT_REACHED, null, null);
 
+        Instant now = Instant.now();
+        Instant day = now.atOffset(java.time.ZoneOffset.UTC).toLocalDate().atStartOfDay().toInstant(java.time.ZoneOffset.UTC);
+        if (taskRepo.countByOwnerIdAndBudgetCreatedAtAfter(ownerId, now.minusSeconds(60)) >= userMinuteLimit
+                || taskRepo.reservedSince(ownerId, day) + requestedSeconds > userDailySeconds
+                || taskRepo.reservedSince(null, day) + requestedSeconds > globalDailySeconds
+                || taskRepo.countByStatusIn(List.of("queued", "processing")) >= globalActiveLimit)
+            return new CreationResult(CreationStatus.BUDGET_REACHED, null, null);
         GenerationTaskEntity entity = GenerationTaskEntity.fromModel(task);
+        entity.setReservedSeconds(requestedSeconds);
         entity.setOwnerId(ownerId);
         entity.setIdempotencyKey(idempotencyKey);
         entity.setRequestHash(requestHash);
@@ -79,6 +96,9 @@ public class GenerationPersistenceService {
         setLease(entity);
         taskRepo.save(entity);
     }
+
+    @Transactional
+    public boolean claimSubmission(String taskId) { return taskRepo.claimSubmission(taskId) == 1; }
 
     @Transactional
     public boolean markProcessing(GenerationTask task) {
@@ -131,6 +151,13 @@ public class GenerationPersistenceService {
         entity.setLeaseExpiresAt(Instant.now().plus(WORKER_LEASE));
     }
 
+    @Transactional
+    public boolean rename(String videoId,String owner,String title) {
+        var asset=assetRepo.findByVideoIdAndOwnerId(videoId,owner).filter(e->!"library".equals(e.getSource()));
+        if(asset.isEmpty()) return false;
+        asset.get().setTitle(title); assetRepo.save(asset.get()); return true;
+    }
+
     /** 删除生成资产时同步清理评论和任务上的资产引用。 */
     @Transactional
     public VideoAsset removeGeneratedAsset(String videoId, String ownerId) {
@@ -140,6 +167,7 @@ public class GenerationPersistenceService {
                     VideoAsset asset = entity.toModel();
                     if (asset.getMaster() != null && asset.getMaster().startsWith("s3://"))
                         cleanupRepo.save(new MediaCleanupEntity(videoId, asset.getMaster()));
+                    favorites.deleteByVideoId(videoId);
                     commentRepo.deleteByVideoId(videoId);
                     taskRepo.clearAssetReference(videoId);
                     assetRepo.delete(entity);

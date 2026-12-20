@@ -32,14 +32,17 @@ class GenerationPersistenceServiceTest {
     @Autowired CommentRepo commentRepo;
     @Autowired UserRepo userRepo;
     @Autowired MediaCleanupRepo cleanupRepo;
+    @Autowired com.slowscape.repo.GenerationBudgetRepo budgetRepo;
+    @Autowired com.slowscape.repo.FavoriteRepo favorites;
+    @org.junit.jupiter.api.BeforeEach void budget() { budgetRepo.saveAndFlush(new com.slowscape.entity.GenerationBudgetEntity("global")); }
 
     @Test
     void idempotencyReplayConflictAndActiveLimit() {
         userRepo.saveAndFlush(new UserEntity("owner-idempotent", "idem-user", "idem@example.test", "hash"));
-        var first = persistence.createLimited(task("task-idem-1"), "owner-idempotent", "request-1", "hash-1", 1);
-        var replay = persistence.createLimited(task("task-idem-2"), "owner-idempotent", "request-1", "hash-1", 1);
-        var conflict = persistence.createLimited(task("task-idem-3"), "owner-idempotent", "request-1", "hash-2", 1);
-        var limited = persistence.createLimited(task("task-idem-4"), "owner-idempotent", "request-2", "hash-2", 1);
+        var first = persistence.createLimited(task("task-idem-1"), "owner-idempotent", "request-1", "hash-1", 1, 10);
+        var replay = persistence.createLimited(task("task-idem-2"), "owner-idempotent", "request-1", "hash-1", 1, 10);
+        var conflict = persistence.createLimited(task("task-idem-3"), "owner-idempotent", "request-1", "hash-2", 1, 10);
+        var limited = persistence.createLimited(task("task-idem-4"), "owner-idempotent", "request-2", "hash-2", 1, 10);
 
         assertThat(first.status()).isEqualTo(GenerationPersistenceService.CreationStatus.CREATED);
         assertThat(replay.status()).isEqualTo(GenerationPersistenceService.CreationStatus.REPLAYED);
@@ -52,8 +55,8 @@ class GenerationPersistenceServiceTest {
     @Test
     void anotherInstanceOnlyReapsExpiredLeases() {
         userRepo.saveAndFlush(new UserEntity("owner-leases", "lease-user", "lease@example.test", "hash"));
-        var anotherInstance = new GenerationPersistenceService(taskRepo, assetRepo, commentRepo, userRepo, cleanupRepo);
-        persistence.createLimited(task("task-lease-1"), "owner-leases", null, "hash-1", 3);
+        var anotherInstance = new GenerationPersistenceService(taskRepo, assetRepo, commentRepo, userRepo, cleanupRepo, budgetRepo, favorites);
+        persistence.createLimited(task("task-lease-1"), "owner-leases", null, "hash-1", 3, 10);
 
         assertThat(anotherInstance.failExpiredTasks()).isZero();
         var active = taskRepo.findById("task-lease-1").orElseThrow();
@@ -67,7 +70,7 @@ class GenerationPersistenceServiceTest {
         assertThat(anotherInstance.failExpiredTasks()).isEqualTo(1);
         assertThat(taskRepo.findById("task-lease-1").orElseThrow().getStatus()).isEqualTo("failed");
 
-        anotherInstance.createLimited(task("task-lease-2"), "owner-leases", null, "hash-2", 3);
+        anotherInstance.createLimited(task("task-lease-2"), "owner-leases", null, "hash-2", 3, 10);
         assertThat(persistence.failOwnTasks()).isZero();
         assertThat(taskRepo.findById("task-lease-2").orElseThrow().getStatus()).isEqualTo("queued");
     }
@@ -111,6 +114,30 @@ class GenerationPersistenceServiceTest {
         assertThat(taskRepo.findById(task.getTask_id()).orElseThrow().getAssetVideoId()).isNull();
         assertThat(cleanupRepo.findById(asset.getVideo_id()).orElseThrow().getStoredObject())
                 .isEqualTo(asset.getMaster());
+    }
+
+    @Test
+    void cancelledSubmissionsStillConsumeMinuteAndDailyBudget() {
+        userRepo.saveAndFlush(new UserEntity("budget-user","budget","budget@example.test","hash"));
+        for(int i=0;i<3;i++) {
+            var created=persistence.createLimited(task("budget-"+i),"budget-user",null,"hash",3,10);
+            assertThat(created.status()).isEqualTo(GenerationPersistenceService.CreationStatus.CREATED);
+            persistence.cancel(created.taskId(),"budget-user",Instant.now().toString());
+        }
+        assertThat(persistence.createLimited(task("budget-excess"),"budget-user",null,"hash",3,10).status())
+                .isEqualTo(GenerationPersistenceService.CreationStatus.BUDGET_REACHED);
+        assertThat(taskRepo.reservedSince("budget-user",Instant.now().minusSeconds(60))).isEqualTo(30);
+    }
+    @Test
+    void dailyBudgetCannotBeReleasedByCancellation() {
+        org.springframework.test.util.ReflectionTestUtils.setField(persistence,"userDailySeconds",15);
+        try {
+            userRepo.saveAndFlush(new UserEntity("day-user","day","day@example.test","hash"));
+            var first=persistence.createLimited(task("day-first"),"day-user",null,"hash",3,10);
+            persistence.cancel(first.taskId(),"day-user",Instant.now().toString());
+            assertThat(persistence.createLimited(task("day-next"),"day-user",null,"hash",3,10).status())
+                    .isEqualTo(GenerationPersistenceService.CreationStatus.BUDGET_REACHED);
+        } finally { org.springframework.test.util.ReflectionTestUtils.setField(persistence,"userDailySeconds",300); }
     }
 
     private static GenerationTask task(String id) {

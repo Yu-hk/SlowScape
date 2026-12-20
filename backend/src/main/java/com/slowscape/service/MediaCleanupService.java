@@ -16,11 +16,21 @@ public class MediaCleanupService {
 
     private final MediaCleanupRepo jobs;
     private final GeneratedMediaStorage storage;
+    private final com.slowscape.repo.VideoAssetRepo assets;
 
-    public MediaCleanupService(MediaCleanupRepo jobs, GeneratedMediaStorage storage) {
+    public MediaCleanupService(MediaCleanupRepo jobs, GeneratedMediaStorage storage, com.slowscape.repo.VideoAssetRepo assets) {
         this.jobs = jobs;
         this.storage = storage;
+        this.assets = assets;
     }
+
+    /** Persist before uploading so a crash or failed compensation retains an auditable object. */
+    public void reserve(String videoId,String stored) {
+        var job=new MediaCleanupEntity(videoId,stored);
+        job.setNextAttemptAt(Instant.now().plusSeconds(3600));
+        jobs.saveAndFlush(job);
+    }
+    public void release(String videoId) { try { jobs.deleteById(videoId); } catch (Exception e) { log.warn("[media] 清理预留记录稍后对账: {}",e.getMessage()); } }
 
     public void cleanNow(String videoId) {
         try {
@@ -42,6 +52,10 @@ public class MediaCleanupService {
 
     private void clean(MediaCleanupEntity job) {
         try {
+            var asset=assets.findById(job.getVideoId());
+            if(asset.isPresent() && job.getStoredObject().equals(asset.get().getMaster())) {
+                jobs.deleteById(job.getVideoId()); return;
+            }
             storage.delete(job.getStoredObject());
             jobs.deleteById(job.getVideoId());
         } catch (Exception e) {

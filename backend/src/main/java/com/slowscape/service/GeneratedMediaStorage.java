@@ -48,6 +48,9 @@ public class GeneratedMediaStorage {
     private final S3Presigner presigner;
     private final HttpClient downloader;
     private volatile boolean bucketReady;
+    private long readinessCheckedAt;
+    private boolean readiness;
+    private final java.util.concurrent.ScheduledExecutorService deadlines = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
 
     public GeneratedMediaStorage(
             @Value("${slowscape.media.enabled:false}") boolean enabled,
@@ -79,11 +82,25 @@ public class GeneratedMediaStorage {
         var s3Config = S3Configuration.builder().pathStyleAccessEnabled(true).build();
         var awsRegion = Region.of(region);
         this.client = S3Client.builder().region(awsRegion).credentialsProvider(credentials)
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
+                .overrideConfiguration(c -> c.apiCallTimeout(Duration.ofMinutes(5)).apiCallAttemptTimeout(Duration.ofMinutes(2)))
+                .httpClientBuilder(UrlConnectionHttpClient.builder().socketTimeout(Duration.ofSeconds(30)).connectionTimeout(Duration.ofSeconds(10)))
                 .endpointOverride(URI.create(endpoint)).serviceConfiguration(s3Config).build();
         this.presigner = S3Presigner.builder().region(awsRegion).credentialsProvider(credentials)
                 .endpointOverride(URI.create(publicEndpoint.isBlank() ? endpoint : publicEndpoint))
                 .serviceConfiguration(s3Config).build();
+    }
+
+    public String objectReference(String videoId) { return "s3://" + bucket + "/generated/" + videoId + ".mp4"; }
+
+    public boolean isConfigured() { return enabled && client != null && presigner != null; }
+    /** Short, cached read-only readiness probe. Does not submit a provider job. */
+    public synchronized boolean isReady() {
+        if (!isConfigured()) return false;
+        if (System.currentTimeMillis()-readinessCheckedAt < 10000) return readiness;
+        try { ensureBucket(); client.headBucket(HeadBucketRequest.builder().bucket(bucket)
+                .overrideConfiguration(c->c.apiCallTimeout(Duration.ofSeconds(3)).apiCallAttemptTimeout(Duration.ofSeconds(2))).build()); readiness=true; }
+        catch (RuntimeException unavailable) { readiness=false; }
+        readinessCheckedAt=System.currentTimeMillis(); return readiness;
     }
 
     /** 只接受白名单 HTTPS 公网主机，禁用重定向，限制大小并校验 MP4 头。 */
@@ -99,7 +116,8 @@ public class GeneratedMediaStorage {
                     throw new IOException("供应商视频下载失败，HTTP " + response.statusCode());
                 long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
                 if (length > MAX_VIDEO_BYTES) throw new IOException("供应商视频超过大小限制");
-                copyBounded(input, temp);
+                var deadline = deadlines.schedule(() -> { try { input.close(); } catch(IOException ignored) {} },5,java.util.concurrent.TimeUnit.MINUTES);
+                try { copyBounded(input, temp); } finally { deadline.cancel(false); }
             }
             byte[] header;
             try (InputStream input = Files.newInputStream(temp)) { header = input.readNBytes(12); }
@@ -177,16 +195,17 @@ public class GeneratedMediaStorage {
     private synchronized void ensureBucket() {
         if (bucketReady) return;
         try {
-            client.headBucket(HeadBucketRequest.builder().bucket(bucket).build());
+            client.headBucket(HeadBucketRequest.builder().bucket(bucket).overrideConfiguration(c->c.apiCallTimeout(Duration.ofSeconds(3))).build());
         } catch (S3Exception missing) {
             if (!createBucket || missing.statusCode() != 404) throw missing;
-            client.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
+            client.createBucket(CreateBucketRequest.builder().bucket(bucket).overrideConfiguration(c->c.apiCallTimeout(Duration.ofSeconds(3))).build());
         }
         bucketReady = true;
     }
 
     @PreDestroy
     public void close() {
+        deadlines.shutdownNow();
         if (presigner != null) presigner.close();
         if (client != null) client.close();
     }

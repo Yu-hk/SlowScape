@@ -52,6 +52,11 @@ public class GenerationTaskEntity {
     @Column(length = 64)
     private String assetVideoId;  // 关联 feed 视频
 
+    @Column(nullable = false) private int reservedSeconds = 10;
+    @Column(nullable = false) private java.time.Instant budgetCreatedAt = java.time.Instant.now();
+    public void setReservedSeconds(int seconds) { this.reservedSeconds = seconds; }
+    public java.time.Instant getBudgetCreatedAt() { return budgetCreatedAt; }
+
     public GenerationTaskEntity() {}
 
     /** 核心字段映射集中于实体，避免服务层在多条读写路径上重复维护。 */

@@ -31,6 +31,7 @@ public class MediaCleanupEntity {
         this.nextAttemptAt = Instant.now();
     }
 
+    public void setNextAttemptAt(Instant at) { this.nextAttemptAt = at; }
     public String getVideoId() { return videoId; }
     public String getStoredObject() { return storedObject; }
     public int getAttempts() { return attempts; }

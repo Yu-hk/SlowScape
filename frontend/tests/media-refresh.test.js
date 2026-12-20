@@ -51,7 +51,7 @@ function mount(getVideo) {
 
 test('single-video refresh bypasses the HTTP cache', async () => {
   let request;
-  const window = {};
+  const window = { Auth: { token: () => 'test-token' } };
   const source = fs.readFileSync(path.join(__dirname, '..', 'assets/js/api.js'), 'utf8');
   vm.runInNewContext(source, {
     window, setTimeout, clearTimeout, AbortController,
@@ -178,4 +178,20 @@ test('roaming playback error refreshes only the active scene', async () => {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls, 1);
   roam.destroy();
+});
+
+
+test('roaming pauses the old video and releases all sources on destruction', () => {
+ const {UI}=mount(()=>Promise.reject(new Error('unused')));
+ const stage=new FakeNode('div');
+ const player=UI.mountRoaming(stage,[{video_id:'a',preview:'a.mp4',master:'a.mp4'},{video_id:'b',preview:'b.mp4',master:'b.mp4'}],0,{noAuto:true});
+ const previous=player.getActive();player.next();const active=player.getActive();assert.equal(previous.paused,true);assert.equal(active.paused,false);
+ player.destroy();assert.equal(previous.src,'');assert.equal(active.src,'');assert.equal(active.paused,true);
+});
+
+test('staying mode never schedules automatic movement and pausing survives manual change', () => {
+ const {UI}=mount(()=>Promise.reject(new Error('unused')));
+ const stage=new FakeNode('div');const player=UI.mountRoaming(stage,[{video_id:'a',preview:'a.mp4',master:'a.mp4'},{video_id:'b',preview:'b.mp4',master:'b.mp4'}],0,{noAuto:true});
+ player.getActive().pause();player.pauseRoam();player.next();assert.equal(player.getActive().paused,true);
+ player.setInterval(30000);player.setInterval(0);player.destroy();
 });

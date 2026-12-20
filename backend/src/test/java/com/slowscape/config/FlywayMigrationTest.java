@@ -19,7 +19,7 @@ class FlywayMigrationTest {
                 .locations("classpath:db/migration")
                 .load();
 
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(5);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(7);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
 
         try (var connection = DriverManager.getConnection(URL, "sa", "")) {
@@ -57,7 +57,7 @@ class FlywayMigrationTest {
                     + "15,1920,1080,TRUE,'happyhorse','2026-01-01T00:00:00Z')");
         }
         assertThat(Flyway.configure().dataSource(url, "sa", "")
-                .locations("classpath:db/migration").load().migrate().migrationsExecuted).isEqualTo(1);
+                .locations("classpath:db/migration").load().migrate().migrationsExecuted).isEqualTo(3);
         try (var connection = DriverManager.getConnection(url, "sa", "");
              var rows = connection.createStatement().executeQuery(
                      "SELECT video_id,title,duration,scene_tags FROM video_assets ORDER BY video_id")) {

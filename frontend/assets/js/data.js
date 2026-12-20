@@ -191,6 +191,13 @@
     library: library,
     presets: presets,
     asset: asset,
+    replaceFavorites: function (items) {
+      favorites = (items || []).map(function (a) { return a.video_id; });
+      (items || []).forEach(pushGenerated);
+      save(userKey("favorites"), favorites);
+    },
+    removeAsset: function (id) { feed = feed.filter(function (a) { return a.video_id !== id; }); favorites = favorites.filter(function (v) { return v !== id; }); save(userKey("feed"), feed); save(userKey("favorites"), favorites); },
+    setTaskSnapshot: function (task) { if (!task || !task.task_id) return; tasks[task.task_id] = task; emit(task.task_id); },
     isFavorite: isFavorite,
     toggleFavorite: toggleFavorite,
     favoriteAssets: favoriteAssets,

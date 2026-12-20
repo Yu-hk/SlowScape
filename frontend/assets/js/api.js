@@ -70,12 +70,22 @@
 
   // 我的风景（生成历史）；失败回退 MOCK.feedAssets
   function feed() {
-    return req("/feed").then(function (d) {
-      var data = dataOf(d);
-      if (data && data.items) return data.items;
-      if (DEMO_MODE) return mockFeed();
-      throw new Error("生成历史数据格式不正确");
-    }).catch(function (e) { if (mayUseMock(e)) return mockFeed(); throw e; });
+    var all = [], page = 1;
+    function next() {
+      return req("/feed?page=" + page + "&limit=100", { timeoutMs: 10000, cache: "no-store" }).then(function (d) {
+        var data = dataOf(d);
+        if (!data || !Array.isArray(data.items) || typeof data.has_more !== "boolean")
+          throw new Error("生成历史数据格式不正确");
+        all = all.concat(data.items);
+        if (data.has_more) {
+          if (!data.items.length) throw new Error("生成历史分页未推进");
+          page++; return next();
+        }
+        var seen = {};
+        return all.filter(function (a) { if (!a || !a.video_id || seen[a.video_id]) return false; seen[a.video_id] = true; return true; });
+      });
+    }
+    return next().catch(function (e) { if (mayUseMock(e)) return mockFeed(); throw e; });
   }
 
   // 生成：后端返回 {task_id, status}，失败回退 MOCK.createGeneration
@@ -99,7 +109,8 @@
   }
 
   function getVideo(id) {
-    return req("/" + encodeURIComponent(id), { timeoutMs: 10000, cache: "no-store" }).then(function (d) {
+    var publicPath = !(window.Auth && window.Auth.token && window.Auth.token()) ? "/library/" : "/";
+    return req(publicPath + encodeURIComponent(id), { timeoutMs: 10000, cache: "no-store" }).then(function (d) {
       var v = dataOf(d); if (v) return v;
       if (DEMO_MODE) return findMock(id);
       throw new Error("视频数据格式不正确");
@@ -145,9 +156,16 @@
   // 生成：后端返回 {task_id, status}（openapi GenerateAccept），失败回退 MOCK.createGeneration
   // 返回统一形态 { task_id, backend }，供 pages.js 订阅/轮询。
   function createGeneration(payload) {
+    var account = window.Auth && window.Auth.currentUser ? window.Auth.currentUser() : null;
+    var owner = account && account.id;
     return generationRequest(payload).then(function (d) {
       var data = dataOf(d);
-      if (data && data.task_id) return { task_id: data.task_id, backend: true };
+      if (data && data.task_id) {
+        var user = window.Auth && window.Auth.currentUser ? window.Auth.currentUser() : null;
+        if (owner && (!user || user.id !== owner)) throw new Error("账号已切换，原账号的任务仍可从生成记录查询");
+        if (window.Tasks) window.Tasks.track(data.task_id);
+        return { task_id: data.task_id, backend: true };
+      }
       throw new Error("no task_id");
     }).catch(function (e) {
       if (mayUseMock(e) && window.MOCK) {
@@ -170,7 +188,25 @@
     return { references: [], suggested_prompt: prompt || "", strategy: "mock", reason: "前端 mock 模式" };
   }
 
+  function allPages(path) {
+    var page = 1, items = [];
+    function next() { return req(path + "?page=" + page + "&limit=100", { timeoutMs: 10000, cache: "no-store" }).then(function (d) {
+      var data = dataOf(d);
+      if (!data || !Array.isArray(data.items) || typeof data.has_more !== "boolean") throw new Error("列表格式不正确");
+      items = items.concat(data.items);
+      if (!data.has_more) return items;
+      if (!data.items.length) throw new Error("分页未推进");
+      page++; return next();
+    }); }
+    return next();
+  }
   window.API = {
+    tasks: function () { return allPages("/tasks"); },
+    favorites: function () { return allPages("/favorites"); },
+    setFavorite: function (id, enabled) { return req("/" + encodeURIComponent(id) + "/favorite", { method: enabled ? "PUT" : "DELETE", timeoutMs: 10000 }); },
+    cancelTask: function (id) { return req("/tasks/" + encodeURIComponent(id), { method: "DELETE", timeoutMs: 10000 }); },
+    deleteVideo: function (id) { return req("/" + encodeURIComponent(id), { method: "DELETE", timeoutMs: 10000 }); },
+    renameVideo: function (id, title) { return req("/" + encodeURIComponent(id), { method: "PATCH", body: { title: title }, timeoutMs: 10000 }); },
     library: library, feed: feed, generate: generate,
     getTask: getTask, getVideo: getVideo,
     getPresets: getPresets, generationCapability: generationCapability, createGeneration: createGeneration,

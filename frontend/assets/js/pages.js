@@ -8,6 +8,7 @@
   var UI = window.UI, MOCK = window.MOCK, API = window.API;
   // 拉后端 /feed 并入 MOCK，同时清掉"后端没有"的孤儿（防旧会话留下的空卡）。
   function syncBackendFeed() {
+    if (window.Auth && !window.Auth.isLoggedIn()) return Promise.resolve([]);
     var accountKey = MOCK.userKey("feed");
     return API.feed().then(function (items) {
       if (!accountKey || accountKey !== MOCK.userKey("feed")) return [];
@@ -16,7 +17,34 @@
       try { MOCK.removeStaleFeed && MOCK.removeStaleFeed(backendIds); } catch (e) {}
       (items || []).slice().reverse().forEach(function (a) { try { MOCK.pushGenerated(a); } catch (e) {} });
       return items || [];
-    }).catch(function () { return []; });
+    }).catch(function () { UI.toast("生成历史暂时无法同步，已保留本地内容"); return []; });
+  }
+  function syncBackendFavorites() {
+    if (!(window.Auth && window.Auth.isLoggedIn()) || !API.favorites) return Promise.resolve();
+    var key = MOCK.userKey("favorites");
+    var migratedKey=MOCK.userKey("favorites-cloud-migrated");
+    var migrate=Promise.resolve();
+    if(localStorage.getItem(migratedKey)!=="1") {
+      var local=MOCK.favoriteAssets();
+      migrate=Promise.all(local.map(function(a){
+        if(key!==MOCK.userKey("favorites"))throw new Error("账号已切换");
+        return API.setFavorite(a.video_id,true).catch(function(error){if(error.status===404)return;throw error;});
+      })).then(function(){if(key===MOCK.userKey("favorites"))localStorage.setItem(migratedKey,"1");});
+    }
+    return migrate.then(function(){return API.favorites();}).then(function (items) { if (key === MOCK.userKey("favorites")) MOCK.replaceFavorites(items); });
+  }
+  function saveFavorite(asset, button) {
+    if (!(window.Auth && window.Auth.isLoggedIn())) { window.App.requireLogin(location.hash); return; }
+    if (button) button.disabled = true;
+    var enabled = !MOCK.isFavorite(asset.video_id), key = MOCK.userKey("favorites");
+    var request = window.SLOWSCAPE_DEMO_MODE === true ? Promise.resolve() : API.setFavorite(asset.video_id, enabled);
+    request.then(function () {
+      if (key !== MOCK.userKey("favorites")) return;
+      if (MOCK.isFavorite(asset.video_id) !== enabled) MOCK.toggleFavorite(asset);
+      if (button && (!button.getAttribute || button.getAttribute("data-video-id") === asset.video_id)) { button.classList.toggle("fav-on", enabled); button.setAttribute("aria-pressed",String(enabled)); }
+      UI.toast(enabled ? "已同步到风景册" : "已移出收藏");
+    }).catch(function (error) { UI.toast(error.message || "收藏同步失败，请重试"); })
+      .finally(function () { if (button) button.disabled = false; });
   }
   // 后端素材库缓存：后端可达时以后端库为准（否则回退 MOCK.library），feed 置前。
   var backendLibrary = [];
@@ -54,8 +82,8 @@
     }
     function render() {
       var all = getAll() || [];
-      if (shown > all.length) shown = all.length;
-      else if (shown < step && all.length >= step) shown = step;
+      shown = Math.min(all.length, Math.max(step, shown));
+      if(UI.releaseCards) UI.releaseCards(host);
       host.innerHTML = "";
       for (var idx = 0; idx < shown && idx < all.length; idx++) {
         host.appendChild(UI.buildCard(all[idx], !!opts.generated, idx));
@@ -219,7 +247,7 @@
       root.appendChild(sec);
       // 生成完成 · 顶部轻柔滑入新卡
       var unsub = MOCK.onAnyTask(function (t) {
-        if (t && t.status === "succeeded" && t.asset) {
+        if (t && !t._initialSnapshot && t.status === "succeeded" && t.asset) {
           if (!homeFeed.some(function (a) { return a.video_id === t.asset.video_id; })) homeFeed.unshift(t.asset);
           if (sceneFilter !== "all" && UI.assetGroup(t.asset) !== sceneFilter) return;
           if (grid.querySelector('[data-id="' + t.asset.video_id + '"]')) return;
@@ -314,7 +342,7 @@
       API.generationCapability().then(function (result) {
         if (disposed) return;
         providerReady = result.available === true;
-        capabilityStatus.textContent = providerReady ? "" : "当前未配置视频生成服务，暂时无法提交。";
+        capabilityStatus.textContent = providerReady ? (result.demo ? "本地演示生成：结果是素材占位，不会调用真实生成服务。" : "") : "当前未配置视频生成服务，暂时无法提交。";
         retryCapability.style.display = providerReady ? "none" : "";
         syncBtn();
       }).catch(function () {
@@ -546,7 +574,7 @@
     API.getVideo(params.id).then(function (asset) {
       if (!asset) { var missing = new Error("视频不存在"); missing.status = 404; throw missing; }
       if (asset.video_id !== params.id) throw new Error("视频标识不匹配");
-      return Promise.all([syncBackendLibrary(), syncBackendFeed()]).then(function (results) {
+      return Promise.all([syncBackendLibrary(), syncBackendFeed(), syncBackendFavorites().catch(function(){UI.toast("收藏暂时无法同步");})]).then(function (results) {
         return { asset: asset, feed: results[1] || [] };
       });
     }).then(function (result) {
@@ -624,15 +652,32 @@
     view.appendChild(root);
 
     // 抽屉开合：控制条评论按钮 / 热度行评论数 / Esc / 关闭钮 四处入口
-    var whisperOpen = false, btnWhisper = null;
+    whisper.hidden = true; whisper.inert = true;
+    whisper.setAttribute("role", "dialog");
+    var whisperOpen = false, btnWhisper = null, returnFocus = null;
     function setWhisper(open) {
+      if (open && !whisperOpen) returnFocus = document.activeElement;
       whisperOpen = open;
+      whisper.hidden = !open; whisper.inert = !open;
+      whisper.setAttribute("aria-modal", String(open));
       whisper.classList.toggle("open", open);
-      if (btnWhisper) btnWhisper.classList.toggle("is-on", open);
+      if (btnWhisper) { btnWhisper.classList.toggle("is-on", open); btnWhisper.setAttribute("aria-expanded", String(open)); }
+      if (open && whisperClose.focus) whisperClose.focus();
+      else if (!open && returnFocus && returnFocus.focus) returnFocus.focus();
       resetIdle();
     }
     whisperClose.addEventListener("click", function () { setWhisper(false); });
-    root.addEventListener("keydown", function (e) { if (e.key === "Escape" && whisperOpen) setWhisper(false); });
+    root.addEventListener("keydown", function (e) {
+      if (!whisperOpen) return;
+      if (e.key === "Escape") { e.preventDefault(); setWhisper(false); }
+      if (e.key === "Tab") {
+        var focusable = Array.prototype.slice.call(whisper.querySelectorAll("button:not([disabled]), input:not([disabled]), a[href]"));
+        if (!focusable.length) return;
+        var first=focusable[0], last=focusable[focusable.length-1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); if(last.focus) last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); if(first.focus) first.focus(); }
+      }
+    });
 
     function bumpPlay(vid) {
       try { var k = MOCK.userKey("plays"); if (!k) return 0; var m = JSON.parse(localStorage.getItem(k) || "{}"); m[vid] = (m[vid] || 0) + 1; localStorage.setItem(k, JSON.stringify(m)); return m[vid]; } catch (e) { return 0; }
@@ -670,6 +715,7 @@
         });
       }
     }
+    var favoriteControl = null;
     var cmtLabel = null, currentVideoId = null, commentRequestId = 0, watchDisposed = false;
     // 只使用已从后端确认可访问的目标视频及同组素材；演示模式使用本地列表。
     var items = watchItems;
@@ -696,7 +742,8 @@
     for (var i = 0; i < items.length; i++) { if (items[i].video_id === id) { start = i; break; } }
 
     roam = UI.mountRoaming(stage, items, start, {
-      interval: 15000,
+      interval: 30000,
+      noAuto: true,
       onActive: function (a) {
         bumpPlay(a.video_id);
         setWatchMood(a);
@@ -715,11 +762,13 @@
       clearTimeout(idleTimer);
       idleTimer = setTimeout(function () {
         var v = roam ? roam.getActive() : null;
-        if (v && !v.paused) hideHeroUI();
+        if (v && !v.paused && !whisperOpen && !(hero.contains && hero.contains(document.activeElement))) hideHeroUI();
       }, 3000);
     }
     function cancelIdle() { clearTimeout(idleTimer); showHeroUI(); }
     function resetIdle() { cancelIdle(); startIdleTimer(); }
+    root.addEventListener("focusin", resetIdle);
+    root.addEventListener("keydown", resetIdle);
     root.addEventListener("mousemove", resetIdle);
     root.addEventListener("touchstart", resetIdle);
     // 首次加载，视频自动播放 → 3s 后控制条淡出
@@ -727,6 +776,7 @@
 
     function renderBody(a) {
       if (!a) return;
+      if(favoriteControl){var favorite=MOCK.isFavorite(a.video_id);favoriteControl.classList.toggle("fav-on",favorite);favoriteControl.setAttribute("aria-pressed",String(favorite));favoriteControl.setAttribute("data-video-id",a.video_id);}
       wTitle.textContent = a.title || UI.sceneLabel(UI.assetGroup(a)) || "无题";
       wChips.innerHTML = "";
       wChips.appendChild(UI.el("span", { class: "source-chip " + (a.source === "library" ? "is-lib" : "is-mine"), text: a.source === "library" ? "官方库" : "我的生成" }));
@@ -744,7 +794,7 @@
       var avatar = UI.el("div", { class: "w-avatar", text: (aname.slice(0, 1) || "?").toUpperCase() });
       var info = UI.el("div", { class: "w-author-info" });
       info.appendChild(UI.el("div", { class: "w-author-name", text: aname }));
-      info.appendChild(UI.el("div", { class: "w-author-sub", text: isLib ? "平台精选 · 官方制作" : "这片风景由你生成" }));
+      info.appendChild(UI.el("div", { class: "w-author-sub", text: isLib ? "平台精选 · 来源 Mixkit" : "这片风景由你生成" }));
       var fk = MOCK.userKey("follow." + (isLib ? "lib" : "me"));
       var on = false; try { on = !!fk && localStorage.getItem(fk) === "1"; } catch (e) {}
       var follow = UI.el("button", { class: "w-follow" + (on ? " is-on" : ""), type: "button", text: on ? "已关注" : (isLib ? "关注" : "收藏作者") });
@@ -834,7 +884,7 @@
       var loggedIn = window.Auth && window.Auth.isLoggedIn && window.Auth.isLoggedIn();
       if (loggedIn) {
         var input = UI.el("input", { class: "cd-input", type: "text", placeholder: "说点什么…", "aria-label": "评论内容", maxlength: "500" });
-        var send = UI.el("button", { class: "cd-send", type: "button", onclick: function () {
+        var send = UI.el("button", { class: "cd-send", type: "button", "aria-label": "发布耳语", onclick: function () {
           var v = input.value.trim();
           if (!v) return;
           var submittedVideoId = currentVideoId;
@@ -874,12 +924,17 @@
 
     function buildControls() {
       function av() { return roam.getActive(); }
+      var mode = UI.el("select", { class: "watch-mode-picker", "aria-label": "漫游节奏" });
+      [["0","留在这片"],["30000","慢漫游 · 30秒"],["60000","慢漫游 · 60秒"]].forEach(function(item){ mode.appendChild(UI.el("option",{value:item[0],text:item[1]})); });
+      mode.addEventListener("change",function(){roam.setInterval(Number(mode.value));resetIdle();});
+      controls.appendChild(mode);
       function grp(btns) { var d = UI.el("div", { class: "ctrl-group" }); btns.forEach(function (b) { d.appendChild(b); }); return d; }
       var btnPlay = UI.ctrlButton("pause", function () { var v = av(); if (!v) return; if (v.paused) { v.play(); UI.setBtnIcon(btnPlay, "pause"); roam.resumeRoam(); startIdleTimer(); } else { v.pause(); UI.setBtnIcon(btnPlay, "play"); roam.pauseRoam(); cancelIdle(); } }, false, "ctrl-primary");
-      var btnPrev = UI.ctrlButton("chevron-left", function () { roam.prev(); UI.setBtnIcon(btnPlay, "pause"); resetIdle(); });
-      var btnNext = UI.ctrlButton("chevron-right", function () { roam.next(); UI.setBtnIcon(btnPlay, "pause"); resetIdle(); });
+      var btnPrev = UI.ctrlButton("chevron-left", function () { roam.prev(); UI.setBtnIcon(btnPlay, roam.getActive().paused ? "play" : "pause"); resetIdle(); });
+      var btnNext = UI.ctrlButton("chevron-right", function () { roam.next(); UI.setBtnIcon(btnPlay, roam.getActive().paused ? "play" : "pause"); resetIdle(); });
       var fa = roam.getActiveAsset(), fav0 = fa && MOCK.isFavorite(fa.video_id);
-      var btnFav = UI.ctrlButton("heart", function () { var a = roam.getActiveAsset(); if (!a) return; MOCK.toggleFavorite(a); var f = MOCK.isFavorite(a.video_id); btnFav.classList.toggle("fav-on", f); UI.toast(f ? "已收进我的风景库" : "已移出收藏"); }, fav0);
+      var btnFav = UI.ctrlButton("heart", function () { var a = roam.getActiveAsset(); if (a) saveFavorite(a, btnFav); }, fav0);
+      favoriteControl = btnFav; if(fa) btnFav.setAttribute("data-video-id",fa.video_id);
       if (fav0) btnFav.classList.add("fav-on");
       var btnDl = UI.ctrlButton("download", function () {
         var a = roam.getActiveAsset(); if (!a || !a.master) return;
@@ -894,11 +949,12 @@
       var btnFs = UI.ctrlButton("maximize", function () { if (!document.fullscreenElement) { (root.requestFullscreen || root.webkitRequestFullscreen || function () {}).call(root); } else if (document.exitFullscreen) { document.exitFullscreen(); } });
       btnWhisper = UI.ctrlButton("message-circle", function () { setWhisper(!whisperOpen); });
       btnWhisper.setAttribute("aria-label", "耳语");
+      btnWhisper.setAttribute("aria-expanded", "false");
       // 功能分组：[播放] | [上一张 下一张] | [点赞 耳语 下载] | [全屏]
       [grp([btnPlay]), grp([btnPrev, btnNext]), grp([btnFav, btnWhisper, btnDl]), grp([btnFs])].forEach(function (g) { controls.appendChild(g); });
     }
 
-    return function () { watchDisposed = true; commentRequestId++; if (roam) roam.destroy(); if (pacer) pacer.stop(); if (star) star.destroy(); };
+    return function () { watchDisposed = true; clearTimeout(idleTimer); commentRequestId++; if (roam) roam.destroy(); if (pacer) pacer.stop(); if (star) star.destroy(); };
   };
 
   // ============================================================
@@ -907,47 +963,78 @@
   window.Pages = window.Pages || {};
   window.Pages.mine = function (view) {
     view.innerHTML = "";
+    var disposed = false, key = MOCK.userKey("feed"), titleDrafts = {};
     var wrap = UI.el("div", { class: "section container" });
-    wrap.appendChild(UI.el("div", { class: "section-head" }, [
-      UI.el("div", {}, [
-        UI.el("h2", { class: "section-title", text: "风景册" }),
-        UI.el("div", { class: "section-sub", text: "收藏与生成的，都收在这里" })
-      ]),
-      UI.el("a", { class: "btn btn-ghost", href: "#/generate" }, [UI.icon("plus", 20), document.createTextNode("种一片")])
-    ]));
-    view.appendChild(wrap);
-
-    var sceneOrder = ["rainy_forest", "dusk_coast", "snowy_pine", "misty_wheat", "free", "gradient"];
-    function normScene(k) { return k === "ai_generated" ? "gradient" : k; }
-
-    function paint() {
-      Array.prototype.forEach.call(wrap.querySelectorAll(".album-group, .empty"), function (n) { n.remove(); });
-      var all = unionFavFeed();
-      if (!all.length) { wrap.appendChild(emptyState()); return; }
-      var groups = {};
-      all.forEach(function (a) {
-        var k = normScene(UI.assetGroup(a));
-        (groups[k] = groups[k] || []).push(a);
+    wrap.appendChild(UI.el("h1", { text: "风景册" }));
+    wrap.appendChild(UI.el("p", { class: "t-muted", text: "收藏与生成的，都收在这里。收藏会同步到账号，作品可重命名或删除。" }));
+    var taskHost = UI.el("section", { class: "task-history", "aria-label": "生成记录" });
+    var albumHost = UI.el("div");
+    var status = UI.el("p", { role: "status", class: "t-muted", text: "正在同步风景册…" });
+    wrap.appendChild(status); wrap.appendChild(taskHost); wrap.appendChild(albumHost); view.appendChild(wrap);
+    function valid() { return !disposed && key === MOCK.userKey("feed"); }
+    function manage(a) {
+      var box = UI.el("div", { class: "work-actions" });
+      var title = UI.el("input", { class: "field", value: titleDrafts[a.video_id] === undefined ? (a.title || "") : titleDrafts[a.video_id], maxlength: "128", "aria-label": "作品名称" });
+      title.addEventListener("input", function(){ titleDrafts[a.video_id]=title.value; });
+      var save = UI.el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "保存名称" });
+      var remove = UI.el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "删除作品" });
+      save.addEventListener("click", function () {
+        var name=title.value.trim(); if (!name) { UI.toast("请填写作品名称"); return; }
+        save.disabled=true;
+        API.renameVideo(a.video_id,name).then(function () { if(valid()){ a.title=name; delete titleDrafts[a.video_id]; MOCK.pushGenerated(a); paint(); UI.toast("名称已保存"); } })
+          .catch(function (error) { UI.toast(error.message || "保存失败"); }).finally(function () { save.disabled=false; });
       });
-      var keys = sceneOrder.filter(function (k) { return groups[k]; })
-        .concat(Object.keys(groups).filter(function (k) { return sceneOrder.indexOf(k) < 0; }));
-      keys.forEach(function (k) {
-        var items = groups[k];
-        var grid = UI.el("div", { class: "scroll" });
-        items.forEach(function (a, i) { grid.appendChild(UI.buildCard(a, false, i)); });
-        wrap.appendChild(UI.el("section", { class: "album-group" }, [
-          UI.el("header", {}, [
-            UI.el("h3", { text: UI.sceneLabel(k) }),
-            UI.el("span", { class: "album-count", text: items.length + " 片" })
-          ]),
-          grid
-        ]));
+      var confirming=false;
+      remove.addEventListener("click", function () {
+        if(!confirming){ confirming=true; remove.textContent="确认删除视频及耳语"; return; }
+        remove.disabled=true;
+        API.deleteVideo(a.video_id).then(function () { if(valid()){ MOCK.removeAsset(a.video_id); delete titleDrafts[a.video_id]; paint(); if(window.Tasks) window.Tasks.start(); UI.toast("作品已删除，存储清理将在后台重试"); } })
+          .catch(function(error){UI.toast(error.message || "删除失败");}).finally(function(){remove.disabled=false;});
+      });
+      box.appendChild(title);box.appendChild(save);box.appendChild(remove);return box;
+    }
+    function paint() {
+      if(!valid()) return;
+      if(UI.releaseCards) UI.releaseCards(albumHost);
+      albumHost.innerHTML="";
+      var all=unionFavFeed(); if(!all.length){albumHost.appendChild(emptyState());return;}
+      var groups={};all.forEach(function(a){var group=UI.assetGroup(a);(groups[group]=groups[group]||[]).push(a);});
+      Object.keys(groups).forEach(function(group){
+        var section=UI.el("section",{class:"album-group"},UI.el("h2",{text:UI.sceneLabel(group)}));
+        var grid=UI.el("div",{class:"scroll"});
+        groups[group].forEach(function(a,i){var item=UI.el("div",{class:"work-item"},UI.buildCard(a,false,i));if(a.source!=="library")item.appendChild(manage(a));grid.appendChild(item);});
+        section.appendChild(grid);albumHost.appendChild(section);
       });
     }
+    function paintTasks(list) {
+      if(!valid()) return;
+      taskHost.innerHTML="";
+      taskHost.appendChild(UI.el("h2",{text:"生成记录"}));
+      var retry=UI.el("button",{class:"btn btn-ghost btn-sm",type:"button",text:"刷新生成记录"});
+      retry.addEventListener("click",function(){retry.disabled=true;window.Tasks.refresh().catch(function(){UI.toast("生成记录暂时无法同步");}).finally(function(){retry.disabled=false;});});
+      taskHost.appendChild(retry);
+      if(!list.length)taskHost.appendChild(UI.el("p",{class:"t-muted",text:"还没有生成记录"}));
+      var labels={queued:"排队中",processing:"生成／归档中",succeeded:"已完成",failed:"失败",cancelled:"已取消"};
+      list.forEach(function(t){
+        var row=UI.el("div",{class:"task-row"});row.appendChild(UI.el("strong",{text:t.prompt||"风景"}));
+        row.appendChild(UI.el("span",{text:labels[t.status]||t.status}));
+        if(t.error)row.appendChild(UI.el("p",{text:t.error.message||"生成失败"}));
+        if(t.asset)row.appendChild(UI.el("a",{class:"link",href:"#/watch/"+encodeURIComponent(t.asset.video_id),text:"去看看"}));
+        if(t.status==="queued"||t.status==="processing"){
+          var cancel=UI.el("button",{class:"btn btn-ghost btn-sm",type:"button",text:"取消"});
+          cancel.addEventListener("click",function(){cancel.disabled=true;window.Tasks.cancel(t.task_id).catch(function(error){UI.toast(error.message||"取消失败");}).finally(function(){cancel.disabled=false;});});row.appendChild(cancel);
+          row.appendChild(UI.el("small",{class:"t-muted",text:"取消停止本地接收；已提交供应商的任务可能继续执行，本次预算不会退回。"}));
+        }
+        taskHost.appendChild(row);
+      });
+      paint();
+    }
     paint();
-    // 首次加载：从后端 feed 同步真实生成历史（其他途径生成的），结束后重绘。
-    syncBackendFeed().then(paint);
-    return function () {};
+    var unsubscribe = window.Tasks ? window.Tasks.subscribe(paintTasks) : function(){};
+    if(window.Tasks){paintTasks(window.Tasks.snapshot());window.Tasks.start();}
+    syncBackendFavorites().then(syncBackendFeed).then(function(){if(valid()){status.textContent="已同步";paint();}})
+      .catch(function(){if(valid())status.textContent="同步失败，保留本地内容；请稍后重试。";});
+    return function(){disposed=true;unsubscribe();};
   };
   function unionFavFeed() {
     var favs = MOCK.favoriteAssets(), feed = MOCK.feedAssets(), seen = {}, out = [];
